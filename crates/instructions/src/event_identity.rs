@@ -16,6 +16,10 @@ use crate::verified_bytes;
 #[path = "github_event.rs"]
 pub mod layout;
 
+#[cfg(verus_keep_ghost)]
+#[path = "signed_event.rs"]
+pub mod signed_event;
+
 verus! {
 
 /// Select the legacy framed grammar from the start of the original Markdown bytes.

@@ -34,6 +34,7 @@ cargo run --quiet --locked --manifest-path "$product" --target-dir "$scratch/pro
   atomic::layout_rejects_invalid_placement_locale_and_depth_before_any_writes \
   atomic::invalid_skill_metadata_and_format_bindings_fail_without_writes \
   input_drift_before_commit_rolls_back_without_touching_the_external_edit \
+  signed_identity_survives_account_switches_and_rejects_forgery_and_relocation \
   raw_event_reader_checks_every_captured_identity \
   live_rule_selection_follows_upstream_and_preserves_local_work \
   root_guides_follow_published_selection_without_losing_host_text \
@@ -45,5 +46,5 @@ cargo run --quiet --locked --manifest-path "$product" --target-dir "$scratch/pro
 # Read the exact library selected by Cargo in the build of the tested executable.
 stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||
   coverage_failure "native library was not identified"
-chrono-host-bootstrap check-compiler-sources native "$stem" src/publication_decision.rs src/transaction.rs src/event_identity.rs src/github_event.rs src/rule_selection.rs src/verified_bytes.rs src/inherit.rs src/catalog_admission.rs src/catalog.rs ||
+chrono-host-bootstrap check-compiler-sources native "$stem" src/publication_decision.rs src/transaction.rs src/event_identity.rs src/github_event.rs src/signed_event.rs src/rule_selection.rs src/verified_bytes.rs src/inherit.rs src/catalog_admission.rs src/catalog.rs ||
   coverage_failure "native library differs from required sources"

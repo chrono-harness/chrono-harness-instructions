@@ -82,6 +82,8 @@ pub mod publication_decision;
 #[cfg(not(verus_keep_ghost))]
 pub mod rule_selection;
 #[cfg(not(verus_keep_ghost))]
+pub mod signed_event;
+#[cfg(not(verus_keep_ghost))]
 mod transaction;
 #[cfg(not(verus_keep_ghost))]
 mod verified_bytes;
@@ -920,6 +922,35 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
             Err(error) => reply(1, String::new(), format!("E_GITHUB_EVENT: {error}\n")),
         };
     }
+    let signed = match args {
+        [op, flag, trust] if op == "event-read" && flag == "--trust" => Some(
+            std::io::read_to_string(std::io::stdin())
+                .map_err(|e| e.to_string())
+                .and_then(|raw| {
+                    let policy = fs::read_to_string(trust).map_err(|e| e.to_string())?;
+                    signed_event::verify(&raw, &policy).map_err(|e| e.to_string())
+                }),
+        ),
+        [op, flag, key, src, object]
+            if op == "event-format" && flag == "--sign-key" && src == "--source" =>
+        {
+            Some(
+                std::io::read_to_string(std::io::stdin())
+                    .map_err(|e| e.to_string())
+                    .and_then(|raw| {
+                        signed_event::sign_from_file(&raw, Path::new(object), Path::new(key))
+                            .map_err(|e| e.to_string())
+                    }),
+            )
+        }
+        _ => None,
+    };
+    if let Some(result) = signed {
+        return match result {
+            Ok(output) => reply(0, format!("{output}\n"), String::new()),
+            Err(error) => reply(1, String::new(), format!("E_GITHUB_EVENT: {error}\n")),
+        };
+    }
     let rule_result = match args {
         [op, flag, host] if op == "sync-rules" && flag == "--host-root" => {
             Some(inherit::sync(Path::new(host), inherit::fetch).map(|_| String::new()))
@@ -939,7 +970,7 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
     if args.is_empty()
         || (args.len() == 1 && ["help", "--help", "-h"].iter().any(|a| args[0] == *a))
     {
-        return reply(0, "Usage:\n  chrono-instructions event-regex | event-read | event-format\n  chrono-instructions sync-rules --host-root H\n  chrono-instructions rules --host-root H\n  chrono-instructions publish-rules\n  chrono-instructions init --host-root H [--methodology M] [--host-context C] [--locale L]\n  chrono-instructions generate --host-root H\nH must be an existing directory. New init adopts embedded atomic rules (zh-CN default) and empty context. --locale binds the fresh root; --methodology retains one opaque file atom (und unless explicitly bound). Registered init retains existing canonical sources for omitted options; explicit differing inputs fail. Optional M/C must be readable UTF-8 regular files. Edit the registered catalog and output plan, then generate root guides, Markdown and skills. AGENTS.md -> CLAUDE.md remains a literal relative alias. Unix only. No host inference or runtime checkout required. Exit 0 complete, 2 usage, 1 generation/IO failure. No judges run.\n".into(), String::new());
+        return reply(0, "Usage:\n  chrono-instructions event-regex | event-read | event-format\n  chrono-instructions event-format --sign-key KEY --source OBJECT.json\n  chrono-instructions event-read --trust BINDINGS.json\n  chrono-instructions sync-rules --host-root H\n  chrono-instructions rules --host-root H\n  chrono-instructions publish-rules\n  chrono-instructions init --host-root H [--methodology M] [--host-context C] [--locale L]\n  chrono-instructions generate --host-root H\nH must be an existing directory. New init adopts embedded atomic rules (zh-CN default) and empty context. --locale binds the fresh root; --methodology retains one opaque file atom (und unless explicitly bound). Registered init retains existing canonical sources for omitted options; explicit differing inputs fail. Optional M/C must be readable UTF-8 regular files. Edit the registered catalog and output plan, then generate root guides, Markdown and skills. AGENTS.md -> CLAUDE.md remains a literal relative alias. Unix only. No host inference or runtime checkout required. Exit 0 complete, 2 usage, 1 generation/IO failure. No judges run.\n".into(), String::new());
     }
     if args.len() == 1 && args[0] == "--version" {
         return reply(
