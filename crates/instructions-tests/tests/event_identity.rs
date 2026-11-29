@@ -19,7 +19,19 @@ use chrono_instructions::github_event as layout;
 #[cfg(verus_keep_ghost)]
 use policy::layout;
 
+#[cfg(verus_keep_ghost)]
+use policy::signed_event;
+
 verus! {
+#[cfg(verus_keep_ghost)]
+fn protected_binding_requires_both_names(p: &[u8], m: &[u8], other_p: &[u8], other_m: &[u8])
+    requires p@ != other_p@, m@ != other_m@,
+{
+    expect(signed_event::matches_binding(p, m, p, m));
+    expect(!signed_event::matches_binding(p, m, other_p, m));
+    expect(!signed_event::matches_binding(p, m, p, other_m));
+}
+
 fn expect(valid: bool)
     requires valid,
 {
