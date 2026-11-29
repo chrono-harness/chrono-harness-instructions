@@ -956,6 +956,18 @@
       }
     },
     {
+      "path": "crates/instructions/src/signed_event.rs",
+      "owner": "instructions",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:instructions-tests"
+        }
+      ]
+    },
+    {
       "path": "crates/instructions/src/inherit.rs",
       "owner": "instructions",
       "surface": "product",

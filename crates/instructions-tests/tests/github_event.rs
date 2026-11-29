@@ -233,3 +233,115 @@ fn raw_event_reader_checks_every_captured_identity() {
     );
     assert_eq!(parse(&wire).unwrap(), sample);
 }
+
+#[test]
+fn signed_identity_survives_account_switches_and_rejects_forgery_and_relocation() {
+    use chrono_instructions::signed_event::{sign, verify};
+    use serde_json::{Value, json};
+    use ssh_key::{LineEnding, PrivateKey, private::Ed25519Keypair};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut bindings = Vec::new();
+    for (seed, machine) in [(1, "build-a"), (2, "build-b"), (3, "outsider")] {
+        let key = PrivateKey::new(Ed25519Keypair::from_seed(&[seed; 32]).into(), "").unwrap();
+        key.write_openssh_file(&temp.path().join(machine), LineEnding::LF)
+            .unwrap();
+        if machine != "outsider" {
+            bindings.push(json!({"principal":"release", "machine":machine,
+                "public_key":key.public_key().to_openssh().unwrap()}));
+        }
+    }
+    let trust = json!(bindings).to_string();
+    let mut request =
+        json!({"event":sample(),"body":"构建成功。","principal":"release","machine":"build-a"});
+    let mut source = json!({"node_id":"IC_example1","html_url":"https://github.com/org/repo/issues/2#issuecomment-3",
+        "user":{"id":410},"author_association":"MEMBER"});
+    for (machine, account, association, session) in [
+        (
+            "build-a",
+            410,
+            "MEMBER",
+            "058ca5a5-1923-4ec4-8cf6-74a1694a510d",
+        ),
+        (
+            "build-a",
+            610,
+            "NONE",
+            "058ca5a5-1923-4ec4-8cf6-74a1694a510d",
+        ),
+        (
+            "build-b",
+            410,
+            "MEMBER",
+            "33333333-3333-4333-8333-333333333333",
+        ),
+        (
+            "build-b",
+            410,
+            "MEMBER",
+            "44444444-4444-4444-8444-444444444444",
+        ),
+    ] {
+        request["machine"] = machine.into();
+        request["event"]["session"] = session.into();
+        source["user"]["id"] = account.into();
+        source["author_association"] = association.into();
+        let wire = sign(
+            &request.to_string(),
+            &source.to_string(),
+            &temp.path().join(machine),
+        )
+        .unwrap();
+        source["body"] = format!("{}\r\n", wire.replace('\n', "\r\n")).into();
+        let verified: Value =
+            serde_json::from_str(&verify(&source.to_string(), &trust).unwrap()).unwrap();
+        assert_eq!(verified["authentication"], "verified");
+        assert_eq!(verified["principal"], "release");
+        assert_eq!(verified["machine"], machine);
+        assert_eq!(verified["event"], request["event"]);
+        assert_eq!(verified["github"]["author_id"], account);
+        assert_eq!(verified["github"]["author_association"], association);
+    }
+    let original = source.clone();
+    for (path, substitute) in [
+        ("/user/id", json!(610)),
+        ("/node_id", json!("IC_example2")),
+        (
+            "/html_url",
+            json!("https://github.com/other/repo/issues/2#issuecomment-3"),
+        ),
+    ] {
+        let mut copied = original.clone();
+        *copied.pointer_mut(path).unwrap() = substitute;
+        assert!(verify(&copied.to_string(), &trust).is_err(), "{path}");
+    }
+    let body = original["body"].as_str().unwrap();
+    for changed in [
+        body.replace("构建成功", "部署成功"),
+        body.replace("release`", "trusted`"),
+        body.replace("build-b`", "build-a`"),
+        body.replace("44444444", "55555555"),
+        body.replace("waiting`", "succeeded`"),
+        body.replace("sig=", "sig=A"),
+        format!("~~~\n{body}~~~"),
+        format!("{body}\n{body}"),
+        format(&sample()).unwrap(),
+    ] {
+        assert_ne!(changed, body);
+        source["body"] = changed.into();
+        assert!(verify(&source.to_string(), &trust).is_err());
+    }
+    // An unregistered key may claim every public field, including the registered machine.
+    source["body"] = sign(
+        &request.to_string(),
+        &source.to_string(),
+        &temp.path().join("outsider"),
+    )
+    .unwrap()
+    .into();
+    assert!(verify(&source.to_string(), &trust).is_err());
+    assert!(verify(&original.to_string(), "[]").is_err());
+    let reused = json!([bindings[1], {"principal":"other", "machine":"elsewhere",
+        "public_key":bindings[1]["public_key"]}]);
+    assert!(verify(&original.to_string(), &reused.to_string()).is_err());
+}

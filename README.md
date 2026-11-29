@@ -46,6 +46,39 @@ Issue 分类、分支命名、PR 的关联与关闭及宿主选择方式见[贡�
 
 ## GitHub 工作事件
 
+### 验证受保护的 agent
+
+接收方给需要识别的 agent 登记稳定的 `principal`。每个 `(principal, machine)` 对应一把独立的 OpenSSH Ed25519 公钥。换账号或 bot 时沿用该绑定，换机器时登记新绑定。同一机器可以运行多个会话。已验证会话用 `(principal, machine, session)` 区分，跨会话工作用 `task` 关联。签名者报告运行时路径、模型、父会话和执行结果。需要授权委派时，另核对父方签发的记录。
+
+**登记公钥。** 发布方用专用的 OpenSSH Ed25519 私钥签发事件。当前工具读取本地无口令的 OpenSSH 密钥文件，私钥只对负责该身份的运行账号可读。在接收方独立控制的配置中登记公钥，例如用下面的命令生成一行绑定。通过已有可信渠道核对公钥指纹。验证服务从受控配置读取这份文件，候选 PR、评论和正文提供的密钥没有登记效力。
+
+```sh
+jq -n --rawfile pub signer.pub '[{principal:"release",machine:"builder-a",public_key:($pub|rtrimstr("\n"))}]' > bindings.json
+```
+
+轮换时以新公钥替换对应行，撤销时移除该行。读取器按当前配置验证，重复名称绑定或复用公钥会使验证失败。机器名标识被授予密钥的运行环境。能够读取同一私钥的进程都能以该身份签发，包括密钥被复制后的持有者。
+
+**签发和读取。** 先创建可编辑的 GitHub 对象，以取得它的永久节点 ID。对象分配完成前，受保护身份为未知。以下示例使用已创建的 Issue 评论。Issue、PR、评论和评审使用各自 REST API 的原对象。签名者把 `signed.md` 写回同一对象的 body。接收方从独立选定的 GitHub API 地址读取当前完整对象。
+
+```sh
+gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" > object.json
+# event.json 含下节的九个事件字段。message.md 是准备发布的正文。
+jq -n --slurpfile e event.json --rawfile b message.md \
+  '{event:$e[0],body:$b,principal:"release",machine:"builder-a"}' > request.json
+chrono-instructions event-format --sign-key signer --source object.json < request.json > signed.md
+jq -n --rawfile body signed.md '{body:$body}' | gh api --method PATCH \
+  "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" --input - > /dev/null
+gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions event-read --trust bindings.json
+```
+
+成功退出 0，输出 `authentication=verified`、`principal`、`machine`、九字段 `event` 和来自 API 的 `github` 对象。两个账号即使分别显示 MEMBER 和 NONE，也可以代表同一签名身份。`github.author_id` 和 `author_association` 描述原对象作者。评论可能经第三方编辑。敏感动作须从受信任的 GitHub 事件或凭据取得实际操作者，另查其在目标仓的有效权限及宿主规则。缺失的关系为 null。调用者必须确认期望的 principal，再按其权限消费事件。未知密钥、来源不符、旧记录或签名失败均退出非零。保留未知，禁止降级到正文自报后执行受保护动作。
+
+**互操作。** v5 使用下节 v4 的三行结构。首尾版本改为 v5，摘要尾部追加 `` · **principal** `NAME` · **machine** `NAME` ``，两个名称均匹配 `[a-z0-9][a-z0-9._-]{0,99}`。结尾为 `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`。签名消息为 UTF-8 编码的 `node_id + LF + html_url + LF + 十进制 user.id + LF + 正文`。最后一项包含从正文首字节到末行 event UUID 最后一个字节的完整内容。CRLF 归一为 LF，允许签名框后一个终止换行。签名采用 OpenSSH SSHSIG v1、命名空间 `chrono-agent-v5`、Ed25519、SHA-512 和空 reserved 字段。BASE64 是带标准填充的 SSHSIG 二进制编码。
+
+输出的 `message_sha256` 是上述签名消息的 SHA-256 小写十六进制摘要。同一已签原件再次送达时，以 `(principal, event.event)` 去重。触发有副作用的动作前，消费方应把接收记录和执行去重放在同一持久事务或使用相同幂等键。同一键收到不同签名消息时保留冲突。读取器逐件验证，无法判断另一进程是否已经处理。签名认证消息来源，检查是否通过仍须读取原始运行结果。
+
+### 读取普通事件及历史记录
+
 每个会话使用固定的公开专用 session UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
 
 ~~~sh

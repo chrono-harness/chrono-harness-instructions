@@ -325,6 +325,9 @@ impl AgentEvent {
     }
 
     fn framed(frame: &str) -> Result<Self, String> {
+        if frame.starts_with("<!-- chrono-agent:v5 ") {
+            return Err("signed v5: pass the original GitHub API object to event-read --trust BINDINGS.json".into());
+        }
         if crate::event_identity::uses_v3_frame(frame.as_bytes()) {
             Self::from_capture(
                 Version::V3,
