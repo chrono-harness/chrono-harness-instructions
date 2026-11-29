@@ -29,7 +29,6 @@ mod host {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::Deserialize;
     use serde_json::json;
-    use sha2::{Digest, Sha256};
     use ssh_encoding::{Decode, Encode};
     use ssh_key::{Algorithm, HashAlg, PrivateKey, PublicKey, SshSig};
     use std::{collections::HashSet, error::Error, fs, path::Path};
@@ -216,7 +215,7 @@ mod host {
         key.verify(NAMESPACE, message.as_bytes(), &signature)?;
         Ok(serde_json::to_string(&json!({
             "authentication": "verified", "principal": principal, "machine": machine,
-            "message_sha256": format!("{:x}", Sha256::digest(message.as_bytes())),
+            "message_sha256": crate::transaction::sha256(message.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
             "event": event, "github": {"node_id": observed.object.node_id, "html_url": observed.object.html_url,
             "author_id": observed.object.user.id, "author_association": observed.author_association}
         }))?)
