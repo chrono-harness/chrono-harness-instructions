@@ -185,7 +185,7 @@ fn roundtrip_compares_every_field() {
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn signed_identity_survives_account_switches_and_rejects_forgery_and_relocation() {
-    use chrono_instructions::github_event::{AgentEvent, format};
+    use chrono_instructions::github_event::{AgentEvent, ReportedEvent, format};
     use chrono_instructions::signed_event::{sign, verify};
     fn sample() -> AgentEvent {
         serde_json::from_str(r#"{"agent":"codex/root/sub_task","session":"058ca5a5-1923-4ec4-8cf6-74a1694a510d","parent":"bf49786f-66b2-4f31-929b-1be2b859c64d","task":"a1000000-0000-4000-8000-000000000000","event":"e1000000-0000-4000-b000-000000000000","action":"ci.wait","state":"waiting","target":"org/repo/run/12/attempt/2"}"#).unwrap()
@@ -278,7 +278,11 @@ fn signed_identity_survives_account_switches_and_rejects_forgery_and_relocation(
         body.replace("sig=", "sig=A"),
         format!("~~~\n{body}~~~"),
         format!("{body}\n{body}"),
-        format(&sample()).unwrap(),
+        format(&ReportedEvent {
+            fields: sample(),
+            machine: "build-b".into(),
+        })
+        .unwrap(),
     ] {
         assert_ne!(changed, body);
         source["body"] = changed.into();

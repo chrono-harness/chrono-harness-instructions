@@ -62,7 +62,7 @@ jq -n --rawfile pub signer.pub '[{principal:"release",machine:"builder-a",public
 
 ```sh
 gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" > object.json
-# event.json 含下节的九个事件字段。message.md 是准备发布的正文。
+# event.json 只含 agent、session、model、parent、task、event、action、state、target。message.md 是准备发布的正文。
 jq -n --slurpfile e event.json --rawfile b message.md \
   '{event:$e[0],body:$b,principal:"release",machine:"builder-a"}' > request.json
 chrono-instructions event-format --sign-key signer --source object.json < request.json > signed.md
@@ -73,11 +73,17 @@ gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions ev
 
 成功退出 0，输出 `authentication=verified`、`principal`、`machine`、九字段 `event` 和来自 API 的 `github` 对象。两个账号即使分别显示 MEMBER 和 NONE，也可以代表同一签名身份。`github.author_id` 和 `author_association` 描述原对象作者。评论可能经第三方编辑。敏感动作须从受信任的 GitHub 事件或凭据取得实际操作者，另查其在目标仓的有效权限及宿主规则。缺失的关系为 null。调用者必须确认期望的 principal，再按其权限消费事件。未知密钥、来源不符、旧记录或签名失败均退出非零。保留未知，禁止降级到正文自报后执行受保护动作。
 
-**互操作。** v5 使用下节 v4 的三行结构。首尾版本改为 v5，摘要尾部追加 `` · **principal** `NAME` · **machine** `NAME` ``，两个名称均匹配 `[a-z0-9][a-z0-9._-]{0,99}`。结尾为 `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`。签名消息为 UTF-8 编码的 `node_id + LF + html_url + LF + 十进制 user.id + LF + 正文`。最后一项包含从正文首字节到末行 event UUID 最后一个字节的完整内容。CRLF 归一为 LF，允许签名框后一个终止换行。签名采用 OpenSSH SSHSIG v1、命名空间 `chrono-agent-v5`、Ed25519、SHA-512 和空 reserved 字段。BASE64 是带标准填充的 SSHSIG 二进制编码。
+**互操作。** v5 使用已发布的 v4 三行结构。首尾版本写 v5，摘要尾部追加 `` · **principal** `NAME` · **machine** `NAME` ``，两个名称均匹配 `[a-z0-9][a-z0-9._-]{0,99}`。结尾为 `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`。签名消息为 UTF-8 编码的 `node_id + LF + html_url + LF + 十进制 user.id + LF + 正文`。最后一项包含从正文首字节到末行 event UUID 最后一个字节的完整内容。CRLF 归一为 LF，允许签名框后一个终止换行。签名采用 OpenSSH SSHSIG v1、命名空间 `chrono-agent-v5`、Ed25519、SHA-512 和空 reserved 字段。BASE64 是带标准填充的 SSHSIG 二进制编码。
 
 输出的 `message_sha256` 是上述签名消息的 SHA-256 小写十六进制摘要。同一已签原件再次送达时，以 `(principal, event.event)` 去重。触发有副作用的动作前，消费方应把接收记录和执行去重放在同一持久事务或使用相同幂等键。同一键收到不同签名消息时保留冲突。读取器逐件验证，无法判断另一进程是否已经处理。签名认证消息来源，检查是否通过仍须读取原始运行结果。
 
-### 读取普通事件及历史记录
+### 查看普通事件的发起机器
+
+在 GitHub 的 Issue、PR、评论或评审底部查看 **machine**。它是发起这次动作的 agent 所在机器。两个 agent 即使用同一 GitHub 账号、运行同一模型，也可以分别显示 `build-a` 和 `build-b`。程序从同一正文读取 JSON 的 `machine`。
+
+直接在发起机运行 `event-format` 时，默认取系统短主机名（第一个点之前的部分），将 ASCII 大写字母转为小写。短名重名、不适合公开或格式不符时，在输入 JSON 中指定协作者可识别的唯一公开别名。代发时显式传入原发起机，重送同一事件时沿用原值。子 agent 在另一台机器发起的新事件写自己的机器名。普通事件的机器名由发送方报告，受保护动作使用上节的 v5 验签结果。
+
+升级读写端时，运行 `chrono-instructions event-regex` 核对开头含 `chrono-agent:v6`。先升级读取端，再启用新格式的写入端。
 
 每个会话使用固定的公开专用 session UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
 
@@ -87,19 +93,19 @@ gh api repos/OWNER/REPO/issues/NUMBER | jq -j .body | chrono-instructions event-
 chrono-instructions event-regex
 ~~~
 
-event-format 接受 agent、session、model、parent、task、event、action、state、target 九个字符串。model 写运行时提供的当前模型 ID 或别名，符合 `[A-Za-z0-9][A-Za-z0-9._/@:+-]*`，如 `gpt-5.4` 或 `claude-opus-4-6`。运行时未提供型号时写 `unknown`。省略 model 也生成 `unknown`。它生成以下三行，页面会显示中间的摘要。用户可以先写任意说明，空一行后附上完整记录。首尾 event 相同，session 与 task 可跨事件关联。
+普通事件 v6 使用 agent、session、model、parent、task、event、action、state、target、machine 十个字符串。machine 匹配 `[a-z0-9][a-z0-9._-]{0,99}`。model 写运行时提供的当前模型 ID 或别名，符合 `[A-Za-z0-9][A-Za-z0-9._/@:+-]*`，如 `gpt-5.4` 或 `claude-opus-4-6`。运行时未提供型号时写 `unknown`。省略 model 也生成 `unknown`。它生成以下三行，页面会显示中间的摘要。用户可以先写任意说明，空一行后附上完整记录。首尾 event 相同，session 与 task 可跨事件关联。
 
 ~~~markdown
-<!-- chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 parent=- task=a1000000-0000-4000-8000-000000000000 -->
-**Agent** `codex/root` · **session** `058ca5a5-1923-4ec4-8cf6-74a1694a510d` · **model** `unknown` · **action** `review` · **state** `succeeded` · **target** `org/repo#12`
-<!-- /chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 -->
+<!-- chrono-agent:v6 event=e1000000-0000-4000-b000-000000000000 parent=- task=a1000000-0000-4000-8000-000000000000 -->
+**Agent** `codex/root` · **session** `058ca5a5-1923-4ec4-8cf6-74a1694a510d` · **model** `unknown` · **action** `review` · **state** `succeeded` · **target** `org/repo#12` · **machine** `build-a`
+<!-- /chrono-agent:v6 event=e1000000-0000-4000-b000-000000000000 -->
 ~~~
 
-用 `event-read` 读取 GitHub API 的原始 body，正文可用 LF 或 CRLF，末尾可有一个换行。读取器识别 Markdown 顶层结构，核对记录唯一、完整、位于文末且 UUID 各自独立。引述、围栏和嵌套 HTML 示例中的内容按正文处理。已发布的 v2、v3 记录可读取为九字段 JSON，其中 model 为 unknown。保存事件时连同 GitHub 作者、原始对象 URL 和创建时间一起保存。
+用 `event-read` 读取 GitHub API 的原始 body，正文可用 LF 或 CRLF，末尾可有一个换行。读取器识别 Markdown 顶层结构，核对记录唯一、完整、位于文末且 UUID 各自独立。引述、围栏和嵌套 HTML 示例中的内容按正文处理。读取 v2、v3、v4 原件时，machine 返回 `unknown`。v2、v3 的 model 也返回 `unknown`。保存事件时连同 GitHub 作者、原始对象 URL 和创建时间一起保存。
 
-`event-regex` 提供Python、PCRE2 和 JavaScript 均可使用的跨行表达式，匹配完整的三行内容，捕获组 1 到 9 依次为 event、parent、task、agent、session、model、action、state、target。`\1` 要求末行 UUID 与首行逐字一致。各环境关闭多行、忽略大小写和 dotall 模式。比如在 Python 中可使用 `re.fullmatch(pattern.rstrip("\n"), frame, flags=re.ASCII).groups()`。应从 Markdown 中识别出顶层候选后再匹配。正文原样复制仍能通过语法校验。[可复制正则](assets/instructions/github-event-v4.regex) · [完整规则](assets/instructions/catalog.json)
+`event-regex` 提供 Python、PCRE2 和 JavaScript 均可使用的跨行表达式，匹配完整的三行内容，捕获组 1 到 10 依次为 event、parent、task、agent、session、model、action、state、target、machine。`\1` 要求末行 UUID 与首行逐字一致。各环境关闭多行、忽略大小写和 dotall 模式。比如在 Python 中可使用 `re.fullmatch(pattern.rstrip("\n"), frame, flags=re.ASCII).groups()`。应从 Markdown 中识别出顶层候选后再匹配。正文原样复制仍能通过语法校验。[可复制正则](assets/instructions/github-event-v6.regex) · [完整规则](assets/instructions/catalog.json)
 
-工作事件读写复用两份登记的 Verus 根。实际 CLI 根据 pulldown-cmark 的块类型、原始字节范围和嵌套顺序识别顶层标记，并检查标记唯一性及最后可见段落的位置。读取器按完整 `<!-- chrono-agent:v3 ` 前缀选择 v3。已发布的三份正则提供字段词法和捕获，Serde 提供九字段 JSON 的编解码。Verus 判法根据捕获结果报告对应版本的畸形错误，先比较首尾 event，再核对四个 ID 各自独立。读取器最后检查正文分隔。格式化用同一路径读回，并逐字节核对九个字段。登记检查同时收取生产根、独立预期根和实际读取器的原生测试。
+工作事件读写复用两份登记的 Verus 根。实际 CLI 根据 pulldown-cmark 的块类型、原始字节范围和嵌套顺序识别顶层标记，并检查标记唯一性及最后可见段落的位置。读取器根据版本选择对应正则，Serde 负责 JSON 编解码。Verus 判法根据捕获结果报告对应版本的畸形错误，先比较首尾 event，再核对四个 ID 各自独立。读取器最后检查正文分隔。格式化通过同一读取器核对九个共用字段和机器名。登记检查同时收取生产根、独立预期根和实际读取器的原生测试。
 
 上游规则的选择由正式检查收取生产及独立预期证明。规则 ID 和上游重复行按完整字节比较，选中条目保持上游顺序。关闭或空单选可离线使用。同步前检查输出是否包含受宿主管理的界标，失败时保留原指南。JSON 解码、Unicode 去首尾空白、树集合按键查询、网络和文件事务按各自边界工作。
 

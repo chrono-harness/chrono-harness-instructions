@@ -601,6 +601,22 @@
       ]
     },
     {
+      "path": "assets/instructions/github-event-v6.regex",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:instructions-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": "check.sh",
       "owner": "host",
       "surface": "product",

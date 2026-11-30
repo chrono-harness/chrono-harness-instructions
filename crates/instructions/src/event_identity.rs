@@ -65,6 +65,7 @@ pub enum Version {
     V2,
     V3,
     V4,
+    V6,
 }
 
 #[cfg(verus_keep_ghost)]
@@ -73,12 +74,14 @@ pub open spec fn malformed(version: Version) -> &'static str {
         Version::V2 => "unknown: malformed v2 event",
         Version::V3 => "unknown: malformed v3 frame",
         Version::V4 => "unknown: malformed v4 frame",
+        Version::V6 => "unknown: malformed v6 frame",
     }
 }
 
 pub struct CapturedFields<'a> {
     pub fields: [&'a str; 8],
     pub model: &'a str,
+    pub machine: &'a str,
     pub closing: Option<&'a str>,
 }
 
@@ -111,6 +114,7 @@ pub fn read_fields<'a>(version: Version, capture: Option<CapturedFields<'a>>)
             Version::V2 => "unknown: malformed v2 event",
             Version::V3 => "unknown: malformed v3 frame",
             Version::V4 => "unknown: malformed v4 frame",
+            Version::V6 => "unknown: malformed v6 frame",
         }),
     };
     let closing = match fields.closing {
