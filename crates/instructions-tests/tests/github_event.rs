@@ -1,7 +1,36 @@
-use chrono_instructions::github_event::{AgentEvent, format, parse};
+#![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use super::policy::{CapturedFields, Version, read_fields};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
 
-fn sample() -> AgentEvent {
-    serde_json::from_str(r#"{"agent":"codex/root/sub_task","session":"058ca5a5-1923-4ec4-8cf6-74a1694a510d","parent":"bf49786f-66b2-4f31-929b-1be2b859c64d","task":"a1000000-0000-4000-8000-000000000000","event":"e1000000-0000-4000-b000-000000000000","action":"ci.wait","state":"waiting","target":"org/repo/run/12/attempt/2"}"#).unwrap()
+#[cfg(verus_keep_ghost)]
+verus! {
+fn valid_v6_capture_retains_its_machine(machine: &str, session: &str, parent: &str, task: &str, event: &str)
+    requires
+        session.spec_bytes() != parent.spec_bytes(), session.spec_bytes() != task.spec_bytes(),
+        session.spec_bytes() != event.spec_bytes(), parent.spec_bytes() != task.spec_bytes(),
+        parent.spec_bytes() != event.spec_bytes(), task.spec_bytes() != event.spec_bytes(),
+{
+    let capture = CapturedFields {
+        fields: ["agent", session, parent, task, event, "review", "succeeded", "self"],
+        model: "unknown", machine, closing: Some(event),
+    };
+    match read_fields(Version::V6, Some(capture)) {
+        Ok(parsed) => { assert(parsed.machine == machine); }
+        Err(_) => { assert(false); }
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+use chrono_instructions::github_event::{ReportedEvent, format, parse};
+
+#[cfg(not(verus_keep_ghost))]
+fn sample() -> ReportedEvent {
+    serde_json::from_str(r#"{"machine":"build-a","agent":"codex/root/sub_task","session":"058ca5a5-1923-4ec4-8cf6-74a1694a510d","parent":"bf49786f-66b2-4f31-929b-1be2b859c64d","task":"a1000000-0000-4000-8000-000000000000","event":"e1000000-0000-4000-b000-000000000000","action":"ci.wait","state":"waiting","target":"org/repo/run/12/attempt/2"}"#).unwrap()
 }
 #[test]
 fn roundtrip_raw_body_with_optional_single_terminator() {
@@ -54,14 +83,14 @@ fn ignores_markdown_examples_and_rejects_ambiguous_or_nonterminal_frames() {
         format!("{line}\n\n"),
         format!("{line} "),
         format!(" {line}"),
-        line.replace(":v4 ", ":v5 "),
+        line.replace(":v6 ", ":v5 "),
         line.replace("**Agent**", "**Аgent**"),
         line.replace("ci.wait", "ciXwait"),
         line.replace("**state**", "**State**"),
         line.replace(" · ", " | "),
         line.replace(
-            "<!-- /chrono-agent:v4 event=e1",
-            "<!-- /chrono-agent:v4 event=a1",
+            "<!-- /chrono-agent:v6 event=e1",
+            "<!-- /chrono-agent:v6 event=a1",
         ),
         line.replacen("e1000000", "f1000000", 1),
         line.split_once('\n').unwrap().1.to_string(),
@@ -96,7 +125,7 @@ fn validates_targets_ids_and_emitted_fields() {
         "org/repo@0123456789012345678901234567890123456789",
         "org/repo/run/1",
     ] {
-        e.target = target.into();
+        e.fields.target = target.into();
         assert_eq!(parse(&format(&e).unwrap()).unwrap(), e);
     }
     for target in [
@@ -106,23 +135,31 @@ fn validates_targets_ids_and_emitted_fields() {
         "https://example.org",
         "org/repo/tag/无",
     ] {
-        e.target = target.into();
+        e.fields.target = target.into();
         assert!(format(&e).is_err());
     }
     e = sample();
-    e.session = e.session.replace("4ec4", "7ec4");
+    e.fields.session = e.fields.session.replace("4ec4", "7ec4");
     assert!(format(&e).is_err());
     e = sample();
-    e.event = e.task.clone();
+    e.fields.event = e.fields.task.clone();
     assert!(format(&e).is_err());
 }
 
 #[test]
 fn public_v2_events_remain_readable_and_mixed_records_are_ambiguous() {
-    let e = sample();
+    let mut e = sample();
+    e.machine = "unknown".into();
     let old = format!(
         "CHRONO_AGENT_BEGIN_082981f29eb429599bac65802d2f5465 v=2 agent={} session={} parent={} task={} event={} action={} state={} target={} CHRONO_AGENT_END_94f7082e08249c1b16af162e9625946a",
-        e.agent, e.session, e.parent, e.task, e.event, e.action, e.state, e.target
+        e.fields.agent,
+        e.fields.session,
+        e.fields.parent,
+        e.fields.task,
+        e.fields.event,
+        e.fields.action,
+        e.fields.state,
+        e.fields.target
     );
     assert_eq!(
         parse(&format!("existing report\r\n\r\n{old}\r\n")).unwrap(),
@@ -164,7 +201,7 @@ fn visible_identity_follows_each_event_across_models_and_sessions() {
         assert_eq!(
             lines[1],
             std::format!(
-                "**Agent** `codex/root/sub_task` · **session** `{session}` · **model** `{model}` · **action** `ci.wait` · **state** `waiting` · **target** `org/repo/run/12/attempt/2`"
+                "**Agent** `codex/root/sub_task` · **session** `{session}` · **model** `{model}` · **action** `ci.wait` · **state** `waiting` · **target** `org/repo/run/12/attempt/2` · **machine** `build-a`"
             )
         );
         assert_eq!(serde_json::to_value(parse(&frame).unwrap()).unwrap(), next);
@@ -179,17 +216,18 @@ fn visible_identity_follows_each_event_across_models_and_sessions() {
 
 #[test]
 fn v3_read_preserves_its_correlations_and_uses_unknown_for_the_unrecorded_model() {
-    let event = sample();
+    let mut event = sample();
+    event.machine = "unknown".into();
     let old = std::format!(
         "<!-- chrono-agent:v3 event={id} session={} parent={} task={} -->\n**Agent** `{}` · **action** `{}` · **state** `{}` · **target** `{}`\n<!-- /chrono-agent:v3 event={id} -->",
-        event.session,
-        event.parent,
-        event.task,
-        event.agent,
-        event.action,
-        event.state,
-        event.target,
-        id = event.event
+        event.fields.session,
+        event.fields.parent,
+        event.fields.task,
+        event.fields.agent,
+        event.fields.action,
+        event.fields.state,
+        event.fields.target,
+        id = event.fields.event
     );
     for altered in [
         old.replacen(":v3 ", ":v30 ", 1),
@@ -214,7 +252,12 @@ fn v3_read_preserves_its_correlations_and_uses_unknown_for_the_unrecorded_model(
 fn raw_event_reader_checks_every_captured_identity() {
     let sample = sample();
     let wire = format(&sample).unwrap();
-    let ids = [&sample.session, &sample.parent, &sample.task, &sample.event];
+    let ids = [
+        &sample.fields.session,
+        &sample.fields.parent,
+        &sample.fields.task,
+        &sample.fields.event,
+    ];
     for (i, a) in ids.iter().enumerate() {
         for b in &ids[i + 1..] {
             let collision = wire.replace(b.as_str(), a.as_str());
@@ -223,8 +266,8 @@ fn raw_event_reader_checks_every_captured_identity() {
         }
     }
     let wrong_end = wire.replace(
-        &std::format!("<!-- /chrono-agent:v4 event={}", sample.event),
-        &std::format!("<!-- /chrono-agent:v4 event={}", sample.task),
+        &std::format!("<!-- /chrono-agent:v6 event={}", sample.fields.event),
+        &std::format!("<!-- /chrono-agent:v6 event={}", sample.fields.task),
     );
     assert!(
         parse(&wrong_end)
@@ -232,4 +275,41 @@ fn raw_event_reader_checks_every_captured_identity() {
             .contains("opening and closing")
     );
     assert_eq!(parse(&wire).unwrap(), sample);
+}
+
+#[test]
+fn ordinary_event_reports_the_origin_machine_in_the_visible_summary_and_json() {
+    let mut input = serde_json::to_value(sample()).unwrap();
+    for machine in ["build-a", "build-b"] {
+        input["machine"] = machine.into();
+        let frame = format(&serde_json::from_value(input.clone()).unwrap()).unwrap();
+        assert!(
+            frame
+                .lines()
+                .nth(1)
+                .unwrap()
+                .contains(&format!("**machine** `{machine}`"))
+        );
+        assert_eq!(serde_json::to_value(parse(&frame).unwrap()).unwrap(), input);
+    }
+}
+
+#[test]
+fn v4_preserves_its_model_and_never_uses_the_readers_machine() {
+    let old = "<!-- chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 parent=- task=a1000000-0000-4000-8000-000000000000 -->\n**Agent** `codex/root` · **session** `058ca5a5-1923-4ec4-8cf6-74a1694a510d` · **model** `gpt-5.4` · **action** `review` · **state** `succeeded` · **target** `self`\n<!-- /chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 -->";
+    let parsed = parse(old).unwrap();
+    assert_eq!(parsed.machine, "unknown");
+    assert_eq!(parsed.fields.model, "gpt-5.4");
+    assert!(parse(&old.replace(":v4 ", ":v6 ")).is_err());
+}
+
+#[test]
+fn machine_must_fit_on_one_visible_line() {
+    let mut event = sample();
+    for name in ["", "bad name", "x\ny", "x`y", "-prefix", &"a".repeat(101)] {
+        event.machine = name.into();
+        assert!(format(&event).is_err(), "{name:?}");
+    }
+    event.machine = "a".repeat(100);
+    assert_eq!(parse(&format(&event).unwrap()).unwrap(), event);
 }

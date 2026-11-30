@@ -102,7 +102,7 @@ mod host {
         let object: Object = serde_json::from_str(source)?;
         let principal = name(&request.principal)?;
         let machine = name(&request.machine)?;
-        let v4 = github_event::format(&request.event)?;
+        let v4 = github_event::format_frame(&request.event, None)?;
         let prefix = if request.body.is_empty() {
             String::new()
         } else {
@@ -199,7 +199,7 @@ mod host {
         let v4 = format!(
             "{prefix}<!-- chrono-agent:v4 {fields}\n{summary}\n<!-- /chrono-agent:v4 event={closing_id} -->"
         );
-        let event = github_event::parse(&v4)?;
+        let event = github_event::parse(&v4)?.fields;
         let key = trusted_key(policy, principal, machine)?;
         let bytes = STANDARD.decode(encoded)?;
         let mut remaining = bytes.as_slice();

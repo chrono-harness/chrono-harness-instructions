@@ -248,7 +248,9 @@ use serde::{Deserialize, Serialize};
 use std::{io::Read, sync::LazyLock};
 
 #[cfg(not(verus_keep_ghost))]
-pub const PATTERN: &str = include_str!("../../../assets/instructions/github-event-v4.regex");
+pub const PATTERN: &str = include_str!("../../../assets/instructions/github-event-v6.regex");
+#[cfg(not(verus_keep_ghost))]
+const V4_PATTERN: &str = include_str!("../../../assets/instructions/github-event-v4.regex");
 #[cfg(not(verus_keep_ghost))]
 const V3_PATTERN: &str = include_str!("../../../assets/instructions/github-event-v3.regex");
 #[cfg(not(verus_keep_ghost))]
@@ -264,6 +266,8 @@ fn frame_expression(pattern: &str) -> Regex {
 }
 #[cfg(not(verus_keep_ghost))]
 static FRAME: LazyLock<Regex> = LazyLock::new(|| frame_expression(PATTERN));
+#[cfg(not(verus_keep_ghost))]
+static V4_FRAME: LazyLock<Regex> = LazyLock::new(|| frame_expression(V4_PATTERN));
 #[cfg(not(verus_keep_ghost))]
 static V3_FRAME: LazyLock<Regex> = LazyLock::new(|| frame_expression(V3_PATTERN));
 
@@ -290,25 +294,6 @@ pub struct AgentEvent {
 
 #[cfg(not(verus_keep_ghost))]
 impl AgentEvent {
-    fn from_capture(version: Version, capture: Option<CapturedFields<'_>>) -> Result<Self, String> {
-        let CapturedFields {
-            fields: [agent, session, parent, task, event, action, state, target],
-            model,
-            ..
-        } = read_fields(version, capture)?;
-        Ok(Self {
-            agent: agent.into(),
-            session: session.into(),
-            model: model.into(),
-            parent: parent.into(),
-            task: task.into(),
-            event: event.into(),
-            action: action.into(),
-            state: state.into(),
-            target: target.into(),
-        })
-    }
-
     fn field_bytes(&self) -> [&[u8]; 9] {
         [
             &self.agent,
@@ -322,6 +307,53 @@ impl AgentEvent {
             &self.model,
         ]
         .map(|field| field.as_bytes())
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ReportedEvent {
+    #[serde(flatten)]
+    pub fields: AgentEvent,
+    #[serde(default = "local_machine")]
+    pub machine: String,
+}
+
+// Resolve only a new writer's omitted machine. Historical readers use the recorded bytes.
+#[cfg(not(verus_keep_ghost))]
+fn local_machine() -> String {
+    let host = rustix::system::uname();
+    let name = host.nodename().to_string_lossy();
+    name.split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl ReportedEvent {
+    fn from_capture(version: Version, capture: Option<CapturedFields<'_>>) -> Result<Self, String> {
+        let CapturedFields {
+            fields: [agent, session, parent, task, event, action, state, target],
+            model,
+            machine,
+            ..
+        } = read_fields(version, capture)?;
+        Ok(Self {
+            machine: machine.into(),
+            fields: AgentEvent {
+                agent: agent.into(),
+                session: session.into(),
+                model: model.into(),
+                parent: parent.into(),
+                task: task.into(),
+                event: event.into(),
+                action: action.into(),
+                state: state.into(),
+                target: target.into(),
+            },
+        })
     }
 
     fn framed(frame: &str) -> Result<Self, String> {
@@ -346,14 +378,21 @@ impl AgentEvent {
                     CapturedFields {
                         fields: [agent, session, parent, task, event, action, state, target],
                         model: "unknown",
+                        machine: "unknown",
                         closing: Some(closing),
                     }
                 }),
             )
         } else {
+            let (version, pattern) = if frame.starts_with("<!-- chrono-agent:v6 ") {
+                (Version::V6, &*FRAME)
+            } else {
+                (Version::V4, &*V4_FRAME)
+            };
             Self::from_capture(
-                Version::V4,
-                FRAME.captures(frame).map(|captures| {
+                version,
+                pattern.captures(frame).map(|captures| {
+                    // v6 appends machine after the nine shared capture groups.
                     let [
                         event,
                         parent,
@@ -364,12 +403,16 @@ impl AgentEvent {
                         action,
                         state,
                         target,
-                        closing,
-                    ] = captures.extract().1;
+                    ] = std::array::from_fn(|i| captures.get(i + 1).unwrap().as_str());
+                    let machine = match version {
+                        Version::V6 => captures.get(10).unwrap().as_str(),
+                        _ => "unknown",
+                    };
                     CapturedFields {
                         fields: [agent, session, parent, task, event, action, state, target],
                         model,
-                        closing: Some(closing),
+                        machine,
+                        closing: Some(captures.get(captures.len() - 1).unwrap().as_str()),
                     }
                 }),
             )
@@ -381,7 +424,7 @@ impl AgentEvent {
 use crate::event_identity::{CapturedFields, Version, read_fields};
 
 #[cfg(not(verus_keep_ghost))]
-pub fn parse(body: &str) -> Result<AgentEvent, String> {
+pub fn parse(body: &str) -> Result<ReportedEvent, String> {
     let normalized = body.replace("\r\n", "\n");
     let end = body_end(normalized.as_bytes()).ok_or("unknown: bare carriage return")?;
     let body = &normalized[..end];
@@ -425,9 +468,10 @@ pub fn parse(body: &str) -> Result<AgentEvent, String> {
                 .map(|captures| CapturedFields {
                     fields: captures.extract().1,
                     model: "unknown",
+                    machine: "unknown",
                     closing: None,
                 });
-            (start, AgentEvent::from_capture(Version::V2, capture)?)
+            (start, ReportedEvent::from_capture(Version::V2, capture)?)
         }
         Frame::Framed(start, end) => {
             let frame = &body[start..];
@@ -445,7 +489,7 @@ pub fn parse(body: &str) -> Result<AgentEvent, String> {
                     return Err("unknown: expected a top-level visible event summary".into());
                 }
             }
-            (start, AgentEvent::framed(frame)?)
+            (start, ReportedEvent::framed(frame)?)
         }
         _ => return Err("unknown: expected one final top-level event".into()),
     };
@@ -456,9 +500,18 @@ pub fn parse(body: &str) -> Result<AgentEvent, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub fn format(event: &AgentEvent) -> Result<String, String> {
+pub fn format(event: &ReportedEvent) -> Result<String, String> {
+    format_frame(&event.fields, Some(&event.machine))
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn format_frame(event: &AgentEvent, machine: Option<&str>) -> Result<String, String> {
+    let (version, suffix) = match machine {
+        Some(name) => ("v6", format!(" · **machine** `{name}`")),
+        None => ("v4", String::new()),
+    };
     let frame = format!(
-        "<!-- chrono-agent:v4 event={id} parent={} task={} -->\n**Agent** `{}` · **session** `{}` · **model** `{}` · **action** `{}` · **state** `{}` · **target** `{}`\n<!-- /chrono-agent:v4 event={id} -->",
+        "<!-- chrono-agent:{version} event={id} parent={} task={} -->\n**Agent** `{}` · **session** `{}` · **model** `{}` · **action** `{}` · **state** `{}` · **target** `{}`{suffix}\n<!-- /chrono-agent:{version} event={id} -->",
         event.parent,
         event.task,
         event.agent,
@@ -469,7 +522,10 @@ pub fn format(event: &AgentEvent) -> Result<String, String> {
         event.target,
         id = event.event
     );
-    if !same_fields(&parse(&frame)?.field_bytes(), &event.field_bytes()) {
+    let parsed = parse(&frame)?;
+    if parsed.machine != machine.unwrap_or("unknown")
+        || !same_fields(&parsed.fields.field_bytes(), &event.field_bytes())
+    {
         return Err("invalid event fields".into());
     }
     Ok(frame)
