@@ -4,8 +4,6 @@
 
 使用 `cargo build --locked --manifest-path crates/instructions/Cargo.toml` 构建。运行 `mise run harness-setup` 安装本仓固定的工具，再运行 `mise exec -- ./check.sh` 检查格式、构建、测试和证明。检查读取 Verus 返回的编译依赖，将生产判法和独立预期的完整字节逐项与本次输入核对。
 
-源码来自 [固定版本的原实现](https://github.com/ChronoAIProject/chrono-harness/tree/5f6892dfa2f73675a84e4ebdc3b06eb83b824d6e/crates/instructions)。
-
 `init --host-root DIR` 在宿主内登记输入并创建指南；`generate --host-root DIR` 根据已登记的输入更新指南。运行期间独占该宿主，失败时仅回滚仍与本次发布匹配的对象。成功或完整回滚后自动删除临时目录。回滚遇到独立改动时，错误中给出精确路径和仍保存原件的工作树临时目录。中断后从 Git 核对工作树并重新执行。长期保留的源文件和生成指南归宿主 Git 管理。
 
 如需文件日志，安装 `chrono-diagnostics` 并在宿主的 `.chrono-harness/logging.json` 选择目录、大小、份数和可选保留时间。指令工具通过已发布的 `cli-events-v1` 协议交给该工具写入。查看所选目录下的 `runtime.jsonl`，按 `producer=chrono-instructions` 选取记录。旧版写在该目录的 `chrono-instructions/` 子目录，升级前仍需留存的日志可转入宿主的持久存储。未配置文件日志的安装可以单独运行。
@@ -117,4 +115,4 @@ chrono-instructions event-regex
 
 运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
 
-新功能或公开行为变化在实现 PR 中同步更新对应条款及验收依据。可按稳定 ID 查阅依赖及已登记的版本记录。[本产品规范](spec/catalog.json) · [版本与发布规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/versions.md)
+在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list instructions` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
