@@ -33,5 +33,5 @@ libc = "0.2"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = { version = "1.12", default-features = false, features = ["std", "perf"] }
 ssh-key = { version = "0.6.7", default-features = false, features = ["ed25519", "std"] }
-base64 = "0.22"
-ssh-encoding = "0.2"
+base64 = "0.23"
+ssh-encoding = "0.3"
