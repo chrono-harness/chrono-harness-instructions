@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "repository": "chrono-harness/chrono-harness-instructions",
+  "requirements": [
+    {
+      "id": "instructions/section-1-1",
+      "title": "1.1 必要性与“为什么”链",
+      "requires": [],
+      "text": "### 1.1 必要性与“为什么”链\n\n对每个受跟踪或受执行的对象，AI 必须连续追问“谁消费它、消费是为了解决什么、如果移除会使哪个当前结果失败、该结果又由谁实际使用”，直到链条落到当前不可替代的终点。终点只能是已接入的用户行为、生产／发布／外部接口义务，或当前 SPEC 由真实需求绑定的可观察正确性、完整性、安全性和恢复结果；已有明确需求、具体使用方和可观察验收的在研功能也有当前目标，接入和验收状态须如实保留。不能以本条自身、对象自身存在、登记引用或“检查需要检查它”自证。没有需求绑定的“以后可能用”“方便审计”“保持一致”“已有历史”“CI 里有信息”或“以后再接入”都不是终点。\n\n必要性链的每一跳须明确需求／问题、生产者、消费者、输入、输出用途、替代方案和验收证据，复用现有登记、自然所有者说明及实际调用证据；FILEMAP 的依赖边、项目配对、测试、缓存和报告引用只证明关系，不自动证明终点必要。共享依赖、通用抽象和宿主 policy 沿所有实际消费者分别展开，任一分支没有当前终点就不能因另一分支存在而保留。专属测试可以验证真实行为，但测试本身不能成为没有产品或外部消费者的唯一理由。\n\n必要性链不要求穷举不可见世界；到达一个有固定身份、可观察验收的已接入终点或明确在研目标即可停止。消费者身份、版本、入口或证据不可取得时状态为 `unknown`，不能填“合理”或转为 active。链条缺终点时由 AI 保留未解决结论；对象不得实现、登记为 active、加入构建／CI／缓存／报告保留或成为新增依赖。已有对象先补证或迁移；`unknown` 不构成退役证据，保留未完成工作和真实失败事实，不为“可能将来需要”继续扩张。\n\n退役前核对原始需求、当前 SPEC、引入 PR 和在研／接入工作。本宿主未调用、尚未公开分发、仅有专属测试或接入证据缺失，单独都不能证明功能没有需求。有证据确认无当前需求（含需求已取消或过期），或替代方案覆盖原接口与行为合同、现役使用方已迁移并验收，再按第 6 节退役。不能先删改 SPEC 目标，再以改后的 SPEC 为删除作证；确需调整需求时须说明独立依据。保留有需求的目标，按证据简化其中的重复实现；在研身份本身也不证明每个实现细节必要。\n\n必要性由 AI 对当前事实作判断；登记判官继续检查其现有合同中的引用、调用、输入和原件，不把字段齐全或关系闭合解释为价值已证明。必要性审查同样受本节约束：不能仅为执行本节另建对象数据库、逐跳 JSON、递归价值判定器或独立准入门。只有当前消费仍需要的说明才保留在负责该内容的位置；线上 CI 已提供的运行事实直接查原运行，历史审计和决策归 Git／PR，不复制成长期维护的快照。\n\n需求、消费者或终点发生变化时重新核链；不能用一次过去的采用、一次 CI 绿色或一个仍被引用的旧报告永久证明必要。AI 可在授权内补证、迁移、简化或删除，不新增人工审批门；无法取得证据时只阻断依赖该链的工作，独立工作继续并保留 unknown。\n\n",
+      "origin": [
+        45,
+        58
+      ]
+    },
+    {
+      "id": "instructions/section-16",
+      "title": "16. 宿主指令生成（已实现）",
+      "requires": [],
+      "text": "## 16. 宿主指令生成（已实现）\n\n`chrono-instructions init --host-root H` 从内嵌产品 catalog/default manifest 采用独立宿主数据，默认只生成中文根正文与 AGENTS 字面相对链接。通用方法由双语内容叶子与普通空文本 aggregate 组成，既有 core 稳定入口及 core.general 保留；旧主题入口只组合原职责。聚焦 skill 选择修复产生处及其证据／复用前提。无需运行时 checkout、自动语言推断、网络翻译、包解析或新平台。\n\n`core.ownership` 显式组合投影条件与消费义务，`core.behavior` 显式组合同语言测试要求与实际 CI 事件；单独选择旧入口仍提供原职责。默认新宿主和本仓根指南、完整指南的内容范围及测量口径见 [采用说明](docs/methodology-extraction.md#实际消费者边界)；观察结果归本轮 state／artifact，不维护长期读数表，也不设通用运行时预算门。\n\n当前 schema 2 / atomic-rules/relative-alias/v3 的 output plan 显式声明输出身份、路径、格式、locale、根引用及必要元数据。不选布局时确定性 DFS 依赖先行、共享 atom 每输出仅一次。可选 catalog.layouts / output.layout 保留旧字段语义；具名双语标题与显式内容放置组织阅读，不赋予权威或执行顺序。选择时校验标题语言、深度及非空闭包恰好一次覆盖，全部预检后才写入；引用/循环/重复身份与选中闭包缺翻译报具体错误。\n\n产品默认和本仓根 manifest 显式选择现有内容叶子，以 workflow 的需求、审计、重构、开发四阶段组织，验证／SPEC 迭代与交付／清理归开发下级。完整 general 布局和 core.general 保留供自定义 Markdown／skills；本仓 general-zh 选择完整库，聚焦 skill 保持原平铺。清理原子只承载便携生命周期责任，宿主操作、部署及恢复限制归登记 host_context 与现役生命周期文档。\n\nsource variant 是 inline 或宿主 .chrono-harness 下的 file，原 UTF-8 字节保留。程序不认证翻译语义等价或组合的语义完整性。\n\n根受管块保留宿主块外原文、唯一原文来源 和预期整份比较语义。Markdown/skill 为带身份起止标记 的整文件投影，未拥有/畸形现有文件预写入拒绝。skill frontmatter 从首字节开始，元数据显式验证。当前 manifest 是唯一管理计划，删条目/改名保留旧输出，由授权 AI 显式退役；不建立历史总表 或扫描删除器。\n\ninit/generate 只接受当前 schema 2 / atomic-rules/relative-alias/v3 manifest；不支持的格式在写入前报错，保全源、manifest 和根文件，不自动迁移旧格式。新宿主 init --methodology 将显式方法绑定为 file atom，未声明语言时为 und，保留原 UTF-8 字节。init --locale 只绑定新根；省略选项保留采用数据，显式冲突报错。全计划预检、路径/链接/实际别名检查、父先子后建目录及多输出回滚复用现有 publisher；新建 manifest 最后发布。当前 macOS 普通 IO 为已测边界，无跨平台、崩溃/并发保证。\n\n完整 schema、组合配方、CLI、所有权与恢复合同由 [docs/instructions.md](docs/instructions.md) 单一维护。\n\n[来源与采用说明](docs/methodology-extraction.md) 和 [来源许可](docs/licenses/methodology-attribution.md) 保留固定来源、修改声明、当前所有者及分发义务，不是运行时输入或政策权威。历史逐条迁移、审读与统计归 Git／PR，不在当前树维护副本。派生内容经过修改、泛化和翻译；生成只校验内容传递，不能证明语义完整或替代适用的内容核验。\n\n自举由同一工具生成中文根、英文 Markdown 与聚焦 skill；产品资产/宿主采用数据/生成投影均显式登记，不是第二份手工政策。五份完整治理登记仍 proposed、input_closure 仍 incomplete；指令专用 manifest 校验与内容图解析不代表治理判官或 AI 遵守。另行采用的 CI slice 及其实际 DELTA 范围见 §14 和 docs/ci.md。\n\n",
+      "origin": [
+        1339,
+        1360
+      ]
+    },
+    {
+      "id": "instructions/issue-9",
+      "title": "把指令生成器的现役行为测试移入独立 Cargo 项目",
+      "requires": [
+        "main/section-2",
+        "judge-projects/section-2-2",
+        "instructions/section-16"
+      ],
+      "text": "把指令生成器的现役行为测试移入独立 Cargo 项目",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/9",
+        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
+      ]
+    },
+    {
+      "id": "instructions/issue-10",
+      "title": "用独立宿主验证指令选择、上游更新与多文件回滚",
+      "requires": [
+        "instructions/issue-9",
+        "instructions/section-16",
+        "inputs/section-2-3"
+      ],
+      "text": "用独立宿主验证指令选择、上游更新与多文件回滚",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/10",
+        "https://github.com/chrono-harness/chrono-harness-main/issues/15#issuecomment-7216802916"
+      ]
+    }
+  ],
+  "deliveries": []
+}
