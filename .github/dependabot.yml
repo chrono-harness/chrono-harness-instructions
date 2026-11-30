@@ -16,6 +16,10 @@ updates:
       cargo:
         patterns:
         - '*'
+    ignore:
+    - dependency-name: ssh-encoding
+      versions:
+      - '0.3'
     package-ecosystem: cargo
     schedule:
       interval: daily
