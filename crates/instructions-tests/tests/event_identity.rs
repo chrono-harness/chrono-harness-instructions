@@ -20,6 +20,9 @@ use chrono_instructions::github_event as layout;
 use policy::layout;
 
 #[cfg(verus_keep_ghost)]
+mod github_event;
+
+#[cfg(verus_keep_ghost)]
 use policy::signed_event;
 
 verus! {

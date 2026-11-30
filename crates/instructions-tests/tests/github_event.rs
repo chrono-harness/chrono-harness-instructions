@@ -1,5 +1,34 @@
+#![allow(unexpected_cfgs)]
+#[cfg(verus_keep_ghost)]
+use super::policy::{CapturedFields, Version, read_fields};
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn valid_v6_capture_retains_its_machine(machine: &str, session: &str, parent: &str, task: &str, event: &str)
+    requires
+        session.spec_bytes() != parent.spec_bytes(), session.spec_bytes() != task.spec_bytes(),
+        session.spec_bytes() != event.spec_bytes(), parent.spec_bytes() != task.spec_bytes(),
+        parent.spec_bytes() != event.spec_bytes(), task.spec_bytes() != event.spec_bytes(),
+{
+    let capture = CapturedFields {
+        fields: ["agent", session, parent, task, event, "review", "succeeded", "self"],
+        model: "unknown", machine, closing: Some(event),
+    };
+    match read_fields(Version::V6, Some(capture)) {
+        Ok(parsed) => { assert(parsed.machine == machine); }
+        Err(_) => { assert(false); }
+    }
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use chrono_instructions::github_event::{ReportedEvent, format, parse};
 
+#[cfg(not(verus_keep_ghost))]
 fn sample() -> ReportedEvent {
     serde_json::from_str(r#"{"machine":"build-a","agent":"codex/root/sub_task","session":"058ca5a5-1923-4ec4-8cf6-74a1694a510d","parent":"bf49786f-66b2-4f31-929b-1be2b859c64d","task":"a1000000-0000-4000-8000-000000000000","event":"e1000000-0000-4000-b000-000000000000","action":"ci.wait","state":"waiting","target":"org/repo/run/12/attempt/2"}"#).unwrap()
 }
