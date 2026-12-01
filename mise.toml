@@ -1,0 +1,6 @@
+[tools."http:chrono-instructions"]
+version = "0.1.14"
+bin = "chrono-instructions"
+[tools."http:chrono-instructions".platforms]
+linux-x64 = { url = "https://github.com/chrono-harness/chrono-harness-instructions/releases/download/v0.1.14/chrono-instructions-linux-x86_64", checksum = "sha256:2196fadf3e7f9cba78fd136b0bf3758b4729444a354536bdc34b5e3a0f6bab6f" }
+macos-arm64 = { url = "https://github.com/chrono-harness/chrono-harness-instructions/releases/download/v0.1.14/chrono-instructions-macos-aarch64", checksum = "sha256:826598d60f5645e06e16242e0d91f5992fda4ac549dce947b8b7d8e883b6f3f6" }
