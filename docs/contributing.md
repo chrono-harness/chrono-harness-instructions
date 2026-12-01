@@ -46,11 +46,15 @@ Issue 和 PR 的描述以读者能理解为准。直接写问题、期望结果�
 
 ## PR 和交付
 
-1. **标题。** 使用 `type(scope): 结果`，scope 可省略。type 选 `feat`、`fix`、`docs`、`refactor`、`perf`、`test`、`build`、`ci`、`chore` 或 `revert`。破坏接口时可在冒号前加 `!`，并在正文注明受影响的使用方和迁移方法。例如 `fix(pr): 冲突时立即结束等待` 或 `docs: 补充正式版安装步骤`。
+1. **提交与 PR 标题。** 人工编写的提交和 PR 使用 `type(scope): 结果`。scope 可省略，有多个组件时填写受影响的组件名。type 选 `feat`、`fix`、`docs`、`refactor`、`perf`、`test`、`build`、`ci`、`chore` 或 `revert`。提交分别描述各自的改动，PR 概括合入后的结果。使用 squash 合并时，以 PR 标题作为合并后提交的标题。[Conventional Commits 1.0.0](https://www.conventionalcommits.org/zh-hans/v1.0.0/)
 2. **正文。** 概括改动及对使用方的影响。有关联 Issue 或检查结果时附链接，仍待验收时说明缺哪项结果。宿主启用独立的 `collaboration.github-agent-identity` 规则时，执行操作的 agent 依其约定追加实际事件。[GitHub 工作事件](../README.md#github-工作事件)
 3. **关联与关闭。** 跟踪进展用 `Refs #42`，跨仓用 `Refs owner/repo#42`。合入默认分支即可满足该 Issue 全部验收时，可使用 `Closes #42` 或 `Closes owner/repo#42`。先进入 integration 的阶段 PR 使用 `Refs`。尚待发布、落地 CI 或实际下游采用时，保留 Issue，取得对应证据后关闭。
 4. **合入。** 按负责仓登记的目标和检查合入。采用分阶段集成时，先进入该 integration，验收后由 integration 向开发分支提 PR。独立 PR 可并行验收。head 更新后按新 SHA 核对。遇到冲突时解决冲突并验证受影响范围。
 5. **交付。** 记录合并 SHA、实际落地检查和 Issue 要求的发布或下游证据。等待 PR、push 或 CI 时使用完成事件，终态后核对原运行。验证完成后按宿主生命周期清理已交付的短期分支和工作树。
+
+例如，Issue #42 要求「PR 进入冲突后立即返回」。从最新开发分支创建 `feature/42-report-pr-conflicts`，修复提交写 `fix(pr): 冲突时立即结束等待`，补测写 `test(pr): 覆盖冲突退出状态`。向开发分支提 PR 时，用修复结果作标题，在正文写 `Refs #42` 并说明实际退出状态。
+
+破坏公共接口的改动可用任意 type，在冒号前加 `!` 或在提交页脚写 `BREAKING CHANGE: 影响与迁移方法`。例如 `feat(cli)!: 移除 --json 参数`，正文说明调用方应改用哪个参数。维护者按整个候选对已发布公共接口的影响选择版本。Chrono Harness 的产品从 `dev` 发布测试版，将验收通过的候选晋升到 `main` 后发布正式版。[项目版本与发行约定](https://github.com/chrono-harness/chrono-harness-main/blob/dev/docs/contributing.md#开发与发行分支)
 
 ## 宿主如何选择
 
