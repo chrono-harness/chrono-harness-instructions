@@ -57,6 +57,11 @@ pub fn installed_config() -> (s: &'static str) {
     include_str!("../../.config/mise/conf.d/selected-chrono-harness.toml")
 }
 
+/// The deployed CI bootstrap is an input to the host checks.
+pub fn deployed_ci_installer() -> (source: &'static str) {
+    include_str!("install.sh")
+}
+
 pub fn deployed_tool_installer() -> (source: &'static str) {
     include_str!("../install-tools.sh")
 }
@@ -94,6 +99,19 @@ pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
 mod native {
     use super::*;
     use serde_yaml::Value;
+
+    #[test]
+    fn hosted_installer_consumes_the_fixed_component_executables() {
+        let source = deployed_ci_installer();
+        assert!(source.contains(r#"chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?"#));
+        assert!(source.contains(
+            r#"chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?"#
+        ));
+        assert!(
+            source.contains(r#""$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable""#)
+        );
+        assert!(source.contains(r#"ln -sfn "$executable" ".chrono-harness/bin/$tool""#));
+    }
 
     #[test]
     fn deployed_tool_installer_matches_the_selected_template() {
