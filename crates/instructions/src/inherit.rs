@@ -38,7 +38,8 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io, path::Path, process::Command};
 
 #[cfg(not(verus_keep_ghost))]
-const CHANNEL: &str = "https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules/rules.json";
+const CHANNEL: &str =
+    "https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules";
 #[cfg(not(verus_keep_ghost))]
 const SCHEMA: &str = "chrono-agent-rules/v1";
 #[cfg(not(verus_keep_ghost))]
@@ -103,9 +104,15 @@ impl Selection {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(super) fn publish() -> Result<String, String> {
-    let manifest: Manifest = catalog::parse(catalog::DEFAULT_MANIFEST.as_bytes())?;
+pub(super) fn publish(locale: &str) -> Result<String, String> {
+    let mut manifest: Manifest = catalog::parse(catalog::DEFAULT_MANIFEST.as_bytes())?;
     let catalog: Catalog = catalog::parse(catalog::DEFAULT_CATALOG.as_bytes())?;
+    let root = manifest
+        .outputs
+        .iter_mut()
+        .find(|output| output.format == catalog::Format::RootGuide)
+        .ok_or("missing embedded root guide")?;
+    root.locale = locale.to_owned();
     publish_catalog(&catalog, &manifest)
 }
 
@@ -246,6 +253,12 @@ pub(super) fn sync(
 
 #[cfg(not(verus_keep_ghost))]
 pub(super) fn fetch() -> Result<Vec<u8>, String> {
+    let filename = match std::env::var("CHRONO_INSTRUCTIONS_LOCALE").as_deref() {
+        Ok("en") => "rules.en.json",
+        Ok("zh-CN") | Err(std::env::VarError::NotPresent) => "rules.json",
+        _ => return Err("CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into()),
+    };
+    let url = format!("{CHANNEL}/{filename}");
     let output = Command::new("curl")
         .args([
             "-q",
@@ -261,7 +274,7 @@ pub(super) fn fetch() -> Result<Vec<u8>, String> {
             "30",
             "--max-filesize",
             "4194304",
-            CHANNEL,
+            &url,
         ])
         .output()
         .map_err(|e| format!("fetch upstream rules: {e}"))?;

@@ -38,10 +38,11 @@ mod host {
 
     const DEV: &str = "refs/heads/dev";
     const PUBLISHED: &str = "refs/heads/published-rules";
-    pub const FILES: [&str; 3] = [
+    pub const FILES: [&str; 4] = [
         "rules.json",
         "methodology-attribution.md",
         "trureturing-Apache-2.0.txt",
+        "rules.en.json",
     ];
 
     pub struct GitResult {
@@ -82,7 +83,7 @@ mod host {
             }
         }
         stage()?;
-        git(&["add", "--", FILES[0], FILES[1], FILES[2]])?.checked()?;
+        git(&["add", "--", FILES[0], FILES[1], FILES[2], FILES[3]])?.checked()?;
         let diff = git(&["diff", "--cached", "--quiet"])?;
         match staged_change(diff.code) {
             Some(false) => return Ok(()),
@@ -112,6 +113,14 @@ mod host {
         if rules.exit_code != 0 {
             return Err(rules.stderr.into());
         }
+        let english = chrono_instructions::dispatch(&[
+            "publish-rules".into(),
+            "--locale".into(),
+            "en".into(),
+        ]);
+        if english.exit_code != 0 {
+            return Err(english.stderr.into());
+        }
         let licenses = Path::new("docs/licenses");
         let attribution = fs::read(licenses.join(FILES[1]))?;
         let license = fs::read(licenses.join(FILES[2]))?;
@@ -129,6 +138,7 @@ mod host {
             },
             || {
                 fs::write(FILES[0], rules.stdout)?;
+                fs::write(FILES[3], english.stdout)?;
                 fs::write(FILES[1], attribution)?;
                 fs::write(FILES[2], license)
             },

@@ -20,6 +20,8 @@ Issue 分类、分支命名、PR 的关联与关闭及宿主选择方式见[贡�
 
 ## 继承上游规则
 
+模板可以在 mise 的 `[env]` 中设置 `CHRONO_INSTRUCTIONS_LOCALE = "en"` 或 `"zh-CN"`，供 `rules` 和 `sync-rules` 读取对应语言的公开规则。未设置时沿用中文。`publish-rules --locale en` 从同一 catalog 导出英文快照。
+
 在仓库根目录运行 `chrono-instructions rules --host-root .`。命令每次读取上游最近一次通过检查后发布的数据，将本仓接纳的规则和 ID 写到标准输出。运行 `chrono-instructions sync-rules --host-root .` 会把相同的选择写入根 `CLAUDE.md` 的生成块，并将 `AGENTS.md` 链接到它。本仓追加说明保存在块外。克隆仓库后可以直接阅读已提交的全部规则。重复同步相同规则时文件保持原样，获取失败时保留已有规则。读取规则需要 HTTPS 和 curl。上游暂不可用时命令返回错误；本地说明仍在仓库内。
 
 缺省时接纳全部上游基础规则，包括今后新增的 ID。需要定制时，在本仓 `.chrono-harness/rules.json` 选择一种写法。
