@@ -1866,8 +1866,12 @@ fn a_deep_catalog_uses_the_same_order_on_a_small_thread_stack() {
 #[test]
 fn english_and_chinese_publications_select_the_same_root_rules() {
     let publish = |args: &[&str]| {
-        let result =
-            chrono_instructions::dispatch(&args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
+        let result = chrono_instructions::dispatch(
+            &args
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>(),
+        );
         assert_eq!(result.exit_code, 0, "{}", result.stderr);
         serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap()
     };
