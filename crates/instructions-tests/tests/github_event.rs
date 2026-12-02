@@ -295,6 +295,84 @@ fn ordinary_event_reports_the_origin_machine_in_the_visible_summary_and_json() {
 }
 
 #[test]
+fn omitted_machine_round_trips_as_a_stable_pseudonym_across_sessions() {
+    let mut input = serde_json::to_value(sample()).unwrap();
+    input.as_object_mut().unwrap().remove("machine");
+    let first: ReportedEvent = serde_json::from_value(input.clone()).unwrap();
+    let (prefix, digest) = first.machine.split_at_checked(2).unwrap();
+    assert!(prefix == "m-" && digest.len() == 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    );
+    assert_eq!(parse(&format(&first).unwrap()).unwrap(), first);
+
+    input["session"] = "33333333-3333-4333-8333-333333333333".into();
+    let second: ReportedEvent = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(first.machine, second.machine);
+    input["machine"] = serde_json::Value::Null;
+    assert!(serde_json::from_value::<ReportedEvent>(input).is_err());
+}
+
+#[test]
+fn independent_system_ids_have_distinct_stable_public_aliases() {
+    use chrono_instructions::github_event::format_with_linux_machine_file;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("machine-id");
+    let mut input = serde_json::to_value(sample()).unwrap();
+    input.as_object_mut().unwrap().remove("machine");
+    let input = input.to_string();
+    for (id, expected) in [
+        (
+            "14189bf6140547cc9b62a9e5240bc4fb",
+            "m-956d6613832071c99d5769a18c0e004650e49ed6da366d1b6c6a8e31ac16fd91",
+        ),
+        (
+            "1e9c9f71687843b5b2c814a58cc5a95b",
+            "m-6d6a97661ef8892f3fddce5a95eb37559225ba9e90a7721ad6f3857a100cd5b8",
+        ),
+    ] {
+        for contents in [id.to_owned(), format!("{id}\n")] {
+            std::fs::write(&path, contents).unwrap();
+            let frame = format_with_linux_machine_file(&input, &path).unwrap();
+            assert!(!frame.contains(id));
+            assert_eq!(parse(&frame).unwrap().machine, expected);
+        }
+    }
+}
+
+#[test]
+fn unavailable_local_identity_preserves_explicit_origin_and_reports_a_safe_error() {
+    use chrono_instructions::github_event::format_with_linux_machine_file;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("machine-id");
+    let event = sample();
+    let mut input = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        parse(&format_with_linux_machine_file(&input.to_string(), &path).unwrap()).unwrap(),
+        event
+    );
+    input.as_object_mut().unwrap().remove("machine");
+    let input = input.to_string();
+    let missing = format_with_linux_machine_file(&input, &path).unwrap_err();
+    assert!(missing.contains("reading machine-id"));
+    assert!(missing.contains("public machine alias"));
+    for id in [
+        "",
+        "uninitialized",
+        "private-data-that-must-not-be-echoed",
+        "00000000000000000000000000000000",
+        "ffffffffffffffffffffffffffffffff",
+    ] {
+        std::fs::write(&path, id).unwrap();
+        let error = format_with_linux_machine_file(&input, &path).unwrap_err();
+        assert!(error.contains("public machine alias"));
+        assert!(id.is_empty() || !error.contains(id));
+    }
+}
+
+#[test]
 fn v4_preserves_its_model_and_never_uses_the_readers_machine() {
     let old = "<!-- chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 parent=- task=a1000000-0000-4000-8000-000000000000 -->\n**Agent** `codex/root` · **session** `058ca5a5-1923-4ec4-8cf6-74a1694a510d` · **model** `gpt-5.4` · **action** `review` · **state** `succeeded` · **target** `self`\n<!-- /chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 -->";
     let parsed = parse(old).unwrap();

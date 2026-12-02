@@ -312,24 +312,132 @@ impl AgentEvent {
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "origin_machine::Input")]
 pub struct ReportedEvent {
     #[serde(flatten)]
     pub fields: AgentEvent,
-    #[serde(default = "local_machine")]
     pub machine: String,
 }
 
-// Resolve only a new writer's omitted machine. Historical readers use the recorded bytes.
 #[cfg(not(verus_keep_ghost))]
-fn local_machine() -> String {
-    let host = rustix::system::uname();
-    let name = host.nodename().to_string_lossy();
-    name.split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
+mod origin_machine {
+    use super::{AgentEvent, ReportedEvent};
+    use serde::Deserialize;
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+
+    #[derive(Deserialize, Default)]
+    #[serde(untagged)]
+    enum Machine {
+        Alias(String),
+        #[default]
+        #[serde(skip)]
+        Local,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct Input {
+        #[serde(flatten)]
+        fields: AgentEvent,
+        #[serde(default)]
+        machine: Machine,
+    }
+
+    impl Input {
+        fn resolve(
+            self,
+            local_id: impl FnOnce() -> Result<[u8; 16], String>,
+        ) -> Result<ReportedEvent, String> {
+            let machine = match self.machine {
+                Machine::Alias(alias) => alias,
+                Machine::Local => local_id().and_then(pseudonym).map_err(|e| {
+                    format!(
+                        "cannot derive local machine: {e}. Supply the origin's public machine alias"
+                    )
+                })?,
+            };
+            Ok(ReportedEvent {
+                fields: self.fields,
+                machine,
+            })
+        }
+    }
+
+    impl TryFrom<Input> for ReportedEvent {
+        type Error = String;
+
+        fn try_from(input: Input) -> Result<Self, String> {
+            input.resolve(local_id)
+        }
+    }
+
+    fn pseudonym(id: [u8; 16]) -> Result<String, String> {
+        if id == [0; 16] || id == [0xff; 16] {
+            return Err("unassigned system machine ID".into());
+        }
+        let digest = Sha256::new()
+            .chain_update(b"chrono-instructions/github-event/machine/v1\0")
+            .chain_update(id)
+            .finalize();
+        let mut alias = String::with_capacity(66);
+        alias.push_str("m-");
+        for byte in digest {
+            write!(alias, "{byte:02x}").expect("writing to a String is infallible");
+        }
+        Ok(alias)
+    }
+
+    #[cfg(any(target_os = "linux", feature = "test-support"))]
+    fn linux_id(path: &std::path::Path) -> Result<[u8; 16], String> {
+        let input =
+            std::fs::read_to_string(path).map_err(|e| format!("reading machine-id: {e}"))?;
+        let hex = input.strip_suffix('\n').unwrap_or(&input);
+        let invalid = "machine-id must contain 32 hexadecimal digits";
+        if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(invalid.into());
+        }
+        Ok(u128::from_str_radix(hex, 16)
+            .map_err(|_| invalid)?
+            .to_be_bytes())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn local_id() -> Result<[u8; 16], String> {
+        linux_id(std::path::Path::new("/etc/machine-id"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn local_id() -> Result<[u8; 16], String> {
+        let mut id = [0; 16];
+        let timeout = libc::timespec {
+            tv_sec: 1,
+            tv_nsec: 0,
+        };
+        // gethostuuid writes one uuid_t (16 bytes) and reads the relative timeout.
+        if unsafe { libc::gethostuuid(id.as_mut_ptr(), &timeout) } != 0 {
+            return Err(format!("gethostuuid: {}", std::io::Error::last_os_error()));
+        }
+        Ok(id)
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    fn local_id() -> Result<[u8; 16], String> {
+        Err("system machine ID unavailable on this platform".into())
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn format_with_linux_machine_file(
+        input: &str,
+        path: &std::path::Path,
+    ) -> Result<String, String> {
+        let input: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        super::format(&input.resolve(|| linux_id(path))?)
+    }
 }
+
+#[cfg(all(not(verus_keep_ghost), feature = "test-support"))]
+pub use origin_machine::format_with_linux_machine_file;
 
 #[cfg(not(verus_keep_ghost))]
 impl ReportedEvent {
