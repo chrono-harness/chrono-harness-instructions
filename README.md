@@ -79,11 +79,11 @@ gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions ev
 
 ### 查看普通事件的发起机器
 
-在 GitHub 的 Issue、PR、评论或评审底部查看 **machine**。它是发起这次动作的 agent 所在机器。两个 agent 即使用同一 GitHub 账号、运行同一模型，也可以分别显示 `build-a` 和 `build-b`。程序从同一正文读取 JSON 的 `machine`。
+在 GitHub 的 Issue、PR、评论或评审底部查看 **machine**。直接在发起机上运行 `event-format` 时，输入 JSON 可省略 `machine`。工具读取 Linux 的 `/etc/machine-id` 或 macOS 的 `gethostuuid`。它依次对 ASCII 字节 `chrono-instructions/github-event/machine/v1`、一个零字节和 16 字节的机器标识计算 SHA-256。公开摘要与 `event-read` 的 JSON 均以该假名作为 `machine`，格式为 `m-` 加 64 个小写十六进制字符。同一系统标识在重启、改主机名、切换账号或新建会话后都产生同一个假名，读者可以用它关联不同仓库的事件。
 
-直接在发起机运行 `event-format` 时，默认取系统短主机名（第一个点之前的部分），将 ASCII 大写字母转为小写。短名重名、不适合公开或格式不符时，在输入 JSON 中指定协作者可识别的唯一公开别名。代发时显式传入原发起机，重送同一事件时沿用原值。子 agent 在另一台机器发起的新事件写自己的机器名。普通事件的机器名由发送方报告，受保护动作使用上节的 v5 验签结果。
+系统标识不同的机器即使主机名相同，也会产生不同的假名。克隆镜像共用系统标识时会得到同一假名，需要区分时在输入 JSON 显式指定协作范围内唯一的公开别名，例如 `"machine": "build-a"`。系统标识不可用且未指定别名时，`event-format` 退出 1。代发或重送使用原事件的 `machine`，子 agent 在另一台机器上发起的新事件使用自己的值。普通事件由发送方自报，受保护动作使用上节的 v5 验签结果。
 
-升级读写端时，运行 `chrono-instructions event-regex` 核对开头含 `chrono-agent:v6`。先升级读取端，再启用新格式的写入端。
+旧版 v6 写入工具省略 `machine` 时会公开系统短主机名。使用这些版本时显式填写公开别名。升级写入端后，可在本地用省略 `machine` 的输入核对输出是否匹配 `m-[0-9a-f]{64}`。读取端可以用 `chrono-instructions event-regex` 检查是否支持 `chrono-agent:v6`。
 
 每个会话使用固定的公开专用 session UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
 
