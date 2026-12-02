@@ -1862,3 +1862,25 @@ fn a_deep_catalog_uses_the_same_order_on_a_small_thread_stack() {
         .join("\n\n");
     assert!(guide.contains(&expected));
 }
+
+#[test]
+fn english_and_chinese_publications_select_the_same_root_rules() {
+    let publish = |args: &[&str]| {
+        let result =
+            chrono_instructions::dispatch(&args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>());
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        serde_json::from_str::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let chinese = publish(&["publish-rules"]);
+    assert_eq!(chinese, publish(&["publish-rules", "--locale", "zh-CN"]));
+    let english = publish(&["publish-rules", "--locale", "en"]);
+    assert_ne!(chinese["notice"], english["notice"]);
+    let rows = |feed: &serde_json::Value| feed["rules"].as_array().unwrap().clone();
+    let (zh, en) = (rows(&chinese), rows(&english));
+    assert_eq!(zh.len(), en.len());
+    assert!(!en.is_empty());
+    for (a, b) in zh.iter().zip(en) {
+        assert_eq!(a["id"], b["id"]);
+        assert_ne!(a["text"], b["text"], "{}", a["id"]);
+    }
+}

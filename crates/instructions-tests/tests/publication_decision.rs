@@ -223,7 +223,7 @@ fn checked_rule_publication_does_not_push_stale_unchanged_or_failed_data() {
                 expected.push("switch --orphan published-rules");
             }
             expected.extend([
-                "add -- rules.json methodology-attribution.md trureturing-Apache-2.0.txt",
+                "add -- rules.json methodology-attribution.md trureturing-Apache-2.0.txt rules.en.json",
                 "diff --cached --quiet",
             ]);
             if pushes {
