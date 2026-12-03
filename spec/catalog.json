@@ -61,11 +61,12 @@
     {
       "id": "instructions/engineering-issue-collaboration",
       "title": "在研发 Issue 中交接工作并逐项验收",
-      "behavior": "选择 collaboration.github-contribution 的宿主按共用贡献约定跟踪研发 Issue。创建者列出可以独立勾选的验收结果，每个接手的 agent 及时在原 Issue 留言说明自己负责的工作。",
+      "behavior": "选择 collaboration.github-contribution 的宿主按共用贡献约定跟踪研发 Issue。创建者列出可以独立勾选的验收结果，每个接手的 agent 及时在原 Issue 留言说明自己负责的工作。负责交付的 agent 在全部验收后及时关闭对应 Issue。",
       "acceptance": [
         "通过网页、CLI 或 API 创建功能、路线图、工程任务或缺陷修复 Issue 时，正文含至少一条未勾选的验收项。维护者验证结果后在原正文勾选对应项。",
         "每个开始处理同一 Issue 的 agent 都在讨论区说明自己的分工；启用工作事件署名的宿主可从留言复核 task / started 事件。",
-        "宿主的中英文贡献规则均说明 Issue 可按需使用 ASCII 图。第一次接手的读者能从图中回答该 Issue 要说明的具体问题。"
+        "宿主的中英文贡献规则均说明 Issue 可按需使用 ASCII 图。第一次接手的读者能从图中回答该 Issue 要说明的具体问题。",
+        "中英文宿主的负责 agent 能逐个核对相关 Issue。全部验收的 Issue 有证据且在 GitHub 显示已完成关闭，仍待验收的 Issue 保持开放并说明剩余条件和下一步。"
       ],
       "requires": [],
       "evidence": [
