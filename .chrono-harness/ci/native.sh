@@ -39,7 +39,29 @@ coverage_failure() {
 }
 
 # Cargo exits zero when a registered consumer has been removed or ignored.
-cargo test --color never --locked --target-dir "$scratch/tests" --manifest-path "$tests" -- --format pretty 2>"$scratch/tests-link.log" | tee "$scratch/tests.log" || { status=$?; cat "$scratch/tests-link.log" >&2; exit "$status"; }
+cargo test --color never --locked --target-dir "$scratch/tests" --manifest-path "$tests" -- --format pretty 2>"$scratch/tests-link.log" | tee "$scratch/tests.log"
+cargo run --quiet --locked --manifest-path "$product" --target-dir "$scratch/product" --example required_consumers -- "$scratch/tests.log" \
+  atomic::late_extra_output_failure_rolls_back_nested_directories_and_prior_outputs \
+  guide_and_feed_share_the_exact_resolved_projection \
+  a_deep_catalog_uses_the_same_order_on_a_small_thread_stack \
+  atomic::graph_integrity_includes_unselected_atoms_and_diagnoses_chains \
+  atomic::layout_rejects_invalid_placement_locale_and_depth_before_any_writes \
+  atomic::invalid_skill_metadata_and_format_bindings_fail_without_writes \
+  input_drift_before_commit_rolls_back_without_touching_the_external_edit \
+  signed_identity_survives_account_switches_and_rejects_forgery_and_relocation \
+  raw_event_reader_checks_every_captured_identity \
+  live_rule_selection_follows_upstream_and_preserves_local_work \
+  root_guides_follow_published_selection_without_losing_host_text \
+  registered_guide_and_catalog_failures_preserve_the_entire_host \
+  catalog_admission_preserves_unique_names_and_first_errors \
+  cli_runtime_uses_the_selected_host_and_public_diagnostics_command \
+  public_log_session_preserves_command_streams_and_joins_every_started_process
+
+# Read the exact library selected by Cargo in the build of the tested executable.
+stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||
+  coverage_failure "native library was not identified"
+chrono-host-bootstrap check-compiler-sources native "$stem" src/publication_decision.rs src/transaction.rs src/event_identity.rs src/github_event.rs src/signed_event.rs src/rule_selection.rs src/verified_bytes.rs src/inherit.rs src/catalog_admission.rs src/catalog.rs ||
+  coverage_failure "native library differs from required sources"
 python3 - "$scratch/product-link.log" "$scratch/tests-link.log" <<'OBSERVE'
 import hashlib
 import json
@@ -138,26 +160,3 @@ print(json.dumps({'verus_dir':str(verus.parent),'versions':{tool:command(tool,'-
 for path in sorted(paths):
     observe(path)
 OBSERVE
-
-cargo run --quiet --locked --manifest-path "$product" --target-dir "$scratch/product" --example required_consumers -- "$scratch/tests.log" \
-  atomic::late_extra_output_failure_rolls_back_nested_directories_and_prior_outputs \
-  guide_and_feed_share_the_exact_resolved_projection \
-  a_deep_catalog_uses_the_same_order_on_a_small_thread_stack \
-  atomic::graph_integrity_includes_unselected_atoms_and_diagnoses_chains \
-  atomic::layout_rejects_invalid_placement_locale_and_depth_before_any_writes \
-  atomic::invalid_skill_metadata_and_format_bindings_fail_without_writes \
-  input_drift_before_commit_rolls_back_without_touching_the_external_edit \
-  signed_identity_survives_account_switches_and_rejects_forgery_and_relocation \
-  raw_event_reader_checks_every_captured_identity \
-  live_rule_selection_follows_upstream_and_preserves_local_work \
-  root_guides_follow_published_selection_without_losing_host_text \
-  registered_guide_and_catalog_failures_preserve_the_entire_host \
-  catalog_admission_preserves_unique_names_and_first_errors \
-  cli_runtime_uses_the_selected_host_and_public_diagnostics_command \
-  public_log_session_preserves_command_streams_and_joins_every_started_process
-
-# Read the exact library selected by Cargo in the build of the tested executable.
-stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||
-  coverage_failure "native library was not identified"
-chrono-host-bootstrap check-compiler-sources native "$stem" src/publication_decision.rs src/transaction.rs src/event_identity.rs src/github_event.rs src/signed_event.rs src/rule_selection.rs src/verified_bytes.rs src/inherit.rs src/catalog_admission.rs src/catalog.rs ||
-  coverage_failure "native library differs from required sources"
