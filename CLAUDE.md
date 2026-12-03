@@ -31,6 +31,7 @@ mise run harness-setup
 
 本仓的 `mise run harness-setup` 安装所选工具并按本仓选择刷新下方规则。上游暂时不可达时，命令报告失败并保留已有正文。本仓追加说明写在生成块外。规则来源与许可见 [来源说明](docs/licenses/methodology-attribution.md) 和 [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt)。
 
+
 <!-- chrono-instructions:begin -->
 本文件由登记规则生成。请修改登记源后重新生成，不要单独编辑本文件。生成成功不代表规则已被遵守或检查已执行。
 
@@ -184,7 +185,7 @@ chrono-instructions event-format 写出 v6。省略 model 时写 unknown。event
 
 ## collaboration.github-contribution
 
-Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。正文不记操作流水账，禁止粘贴代码、大段日志或大量数据。需要佐证时链接到对应的文件、差异、检查或附件。每个 agent 开始处理某个 Issue 时，立即在该 Issue 下用一两句话留言，说明自己接手的具体工作。多个 agent 参与时各自写明分工。新功能、路线图、工程任务和缺陷修复等研发 Issue 正文必须将每个验收结果写成单独的 `- [ ]` 任务项，至少一项，验证后逐项勾选。Issue 分类、工作分支命名、PR 标题、关联与关闭时机遵循本规则的完整说明。先读取负责仓登记的目标分支、标签、检查和交付要求。宿主可按本规则 ID 独立选择；工作事件另由 collaboration.github-agent-identity 定义。
+Issue 正文说清问题或期望结果，PR 正文说清改动及其影响。正文不记操作流水账，禁止粘贴代码、大段日志或大量数据。需要佐证时链接到对应的文件、差异、检查或附件。每个 agent 开始处理某个 Issue 时，立即在该 Issue 下用一两句话留言，说明自己接手的具体工作。多个 agent 参与时各自写明分工。新功能、路线图、工程任务和缺陷修复等研发 Issue 正文必须将每个验收结果写成单独的 `- [ ]` 任务项，至少一项，验证后逐项勾选。写 Issue 时按需使用 ASCII 图，让第一次接手的人能从图中回答这个 Issue 要说明的具体问题。读者还需要猜哪一点，就在图中补清楚。Issue 分类、工作分支命名、PR 标题、关联与关闭时机遵循本规则的完整说明。先读取负责仓登记的目标分支、标签、检查和交付要求。宿主可按本规则 ID 独立选择；工作事件另由 collaboration.github-agent-identity 定义。
 
 [GitHub 贡献约定](https://github.com/chrono-harness/chrono-harness-instructions/blob/dev/docs/contributing.md)
 

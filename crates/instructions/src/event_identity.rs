@@ -40,7 +40,8 @@ pub enum Identity {
     ReusedId,
 }
 
-/// A framed closing ID repeats the opening event. The four identity roles must be independent.
+/// A framed closing ID repeats the opening event. Report a closing mismatch before checking
+/// whether the session, parent, task, or event reuse an identifier.
 pub fn identity(session: &[u8], parent: &[u8], task: &[u8], event: &[u8], closing: Option<&[u8]>)
     -> (verdict: Identity)
     ensures
