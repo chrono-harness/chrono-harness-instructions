@@ -63,9 +63,11 @@ message.txt 变更 --> FILEMAP 标明本次基线、候选和受影响路径
 
 1. **提交与 PR 标题。** 人工编写的提交和 PR 使用 `type(scope): 结果`。scope 可省略，有多个组件时填写受影响的组件名。type 选 `feat`、`fix`、`docs`、`refactor`、`perf`、`test`、`build`、`ci`、`chore` 或 `revert`。提交分别描述各自的改动，PR 概括合入后的结果。使用 squash 合并时，以 PR 标题作为合并后提交的标题。[Conventional Commits 1.0.0](https://www.conventionalcommits.org/zh-hans/v1.0.0/)
 2. **正文。** 概括改动及对使用方的影响。有关联 Issue 或检查结果时附链接，仍待验收时说明缺哪项结果。宿主启用独立的 `collaboration.github-agent-identity` 规则时，执行操作的 agent 依其约定追加实际事件。[GitHub 工作事件](../README.md#github-工作事件)
-3. **关联与关闭。** 跟踪进展用 `Refs #42`，跨仓用 `Refs owner/repo#42`。合入默认分支即可满足该 Issue 全部验收时，可使用 `Closes #42` 或 `Closes owner/repo#42`。先进入 integration 的阶段 PR 使用 `Refs`。尚待发布、落地 CI 或实际下游采用时，保留 Issue，取得对应证据后关闭。
+3. **关联与关闭。** 跟踪进展用 `Refs #42`，跨仓用 `Refs owner/repo#42`。合入默认分支即可满足该 Issue 全部验收时，可使用 `Closes #42` 或 `Closes owner/repo#42`。先进入 integration 的阶段 PR 使用 `Refs`。若验收还需要发布、落地 CI 或实际下游采用，也用 `Refs`，在 Issue 中写明剩余条件和下一步。
 4. **合入。** 按负责仓登记的目标和检查合入。采用分阶段集成时，先进入该 integration，验收后由 integration 向开发分支提 PR。独立 PR 可并行验收。head 更新后按新 SHA 核对。遇到冲突时解决冲突并验证受影响范围。
 5. **交付。** 记录合并 SHA、实际落地检查和 Issue 要求的发布或下游证据。等待 PR、push 或 CI 时使用完成事件，终态后核对原运行。验证完成后按宿主生命周期清理已交付的短期分支和工作树。
+
+负责交付的 agent 在报告完工前逐个核对本次工作对应的 Issue。每个 Issue 按自己的验收清单判断，包括跨仓子事项和父路线图各自的目标。最后一项通过时，立即在原 Issue 勾选已验收项、附上证据并查看 GitHub 的实际状态。若仍为 `OPEN`，以“已完成”关闭并确认状态为 `CLOSED`。例如，子事项要求修复合入，父路线图还要求下游安装成功。合入后可以关闭已验收的子事项，在父路线图记录待验的安装结果和下一步。
 
 例如，Issue #42 要求「PR 进入冲突后立即返回」。从最新开发分支创建 `feature/42-report-pr-conflicts`，修复提交写 `fix(pr): 冲突时立即结束等待`，补测写 `test(pr): 覆盖冲突退出状态`。向开发分支提 PR 时，用修复结果作标题，在正文写 `Refs #42` 并说明实际退出状态。
 
