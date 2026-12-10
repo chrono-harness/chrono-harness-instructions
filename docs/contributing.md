@@ -36,18 +36,27 @@ Issue 和 PR 的描述以读者能理解为准。直接写问题、期望结果�
 
 ### Issue ASCII diagrams
 
-画完图，试着用一个第一次接手的人会问的问题读它。例如，示例仓以前生成的成本报告看起来仍然完整，为什么本次 PR 用不了它？
+研发 Issue 默认用详细的 ASCII 关系图回答一个具体问题。先写出接手者要回答的问题，再选出解释它需要的参与者、数据和判断。路线图可用子 Issue 编号标出谁提供哪项交付、哪项验收依赖它。只有一句话就能说清且没有关系需要解释的事项可用文字。
+
+例如，为什么本次 PR 可以使用刚生成的成本报告，却会拒绝上一次 PR 留下的报告？
 
 ```text
-message.txt 变更 --> FILEMAP 标明本次基线、候选和受影响路径
-                        |
-                        v
-成本报告 ------------> mixed 核对是否为同一对提交
-                        +-- 匹配且覆盖本次变更 --> 接受这份报告
-                        +-- 来自上次 PR 的候选 --> 报告过期，拒绝使用
+[Git: base + candidate] -- changed paths --> [FILEMAP: select affected operations]
+                                                    |
+                                                    | message.txt -> test:example
+                                                    v
+                                             [cost: produce report]
+                                                    |
+                                                    | report (base, candidate, paths)
+                                                    v
+[current PR] -- expected base, candidate, paths --> [mixed: validate report]
+                                                      |
+                                                      +-- same commits, paths covered --> accept
+                                                      +-- previous candidate -----------> reject as stale
+                                                      +-- changed path missing ---------> reject as incomplete
 ```
 
-只画出 `FILEMAP --> mixed` 时，读者还得猜判官比较什么。标明两份报告绑定的提交后，读者能从图上指出旧报告被拒绝的原因。[示例仓的实际输入和结果](https://github.com/chrono-harness/chrono-harness-example/pull/41)
+沿图读一次旧报告的去向。报告由 `cost` 产生，`mixed` 从本次 PR 取得预期提交并比较报告中的候选。上一次的候选走向 `reject as stale`。验收时把旧报告交给同一入口，即可观察它被拒绝。示例仓 PR 也记录了覆盖变更路径的报告被接受、漏掉路径的报告被拒绝的结果。[示例仓的实际输入和结果](https://github.com/chrono-harness/chrono-harness-example/pull/41)
 
 ## 工作分支
 
