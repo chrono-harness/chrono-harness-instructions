@@ -28,7 +28,7 @@
     },
     {
       "id": "evidence.failure",
-      "text": "Inspect failures first. On failure, timeout or no result, read available authorized errors, inputs, outputs, exits and logs before diagnosis/repair. Verify input matches dispatch intent. Silence, low CPU, missing output or timeout alone proves neither inactivity, a hang nor difficulty. Without evidence, leave causes unverified."
+      "text": "Inspect failures first. On failure, timeout or no result, read available authorized errors, inputs, outputs, exits and logs before diagnosis/repair. Verify input matches dispatch intent. Silence, low CPU, missing output or timeout alone proves neither inactivity, a hang nor difficulty. Without evidence, leave causes unverified.\n\nFor every problem, start with the result the user or caller expected and what they observed. Trace that operation through its inputs, decisions and calls. At each step ask why it happened until you identify the condition that triggered the symptom. Use original evidence to explain how that condition led to the top-level outcome. For example, if a release reports a conflict, identify the run and step, explain why the step failed or was skipped, and show how the publisher used that outcome. The same message can have different causes. Say which cases the evidence explains. If the root cause is still unknown, identify the last established link, the missing fact and the evidence that would distinguish the remaining explanations."
     },
     {
       "id": "recovery.bounded",
