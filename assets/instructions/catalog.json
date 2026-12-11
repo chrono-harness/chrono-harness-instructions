@@ -172,14 +172,14 @@
           "locale": "zh-CN",
           "source": {
             "type": "inline",
-            "text": "先看实际失败。遇到失败、超时或没有结果时，先读取授权范围内已有的错误、输入、输出、退出状态和必要日志，再判断原因、选择修法。同时核对实际收到的输入是否符合派发任务的本意。没有输出、保持静默、CPU 使用率低或超时，都不能单独证明任务没在工作、已经卡死或很困难。证据不足时，就保留“尚未验证”的结论，不猜原因。"
+            "text": "先看实际失败。遇到失败、超时或没有结果时，先读取授权范围内已有的错误、输入、输出、退出状态和必要日志，再判断原因、选择修法。同时核对实际收到的输入是否符合派发任务的本意。没有输出、保持静默、CPU 使用率低或超时，都不能单独证明任务没在工作、已经卡死或很困难。证据不足时，就保留“尚未验证”的结论，不猜原因。\n\n解释每个问题时，从用户或上层调用方预期的结果和实际看到的结果出发。沿这一次操作的输入、判断和调用逐层追问为什么，直到找出触发现象的具体条件。用原始证据说明这个条件怎样一步步产生顶层结果。例如，发布显示“冲突”时，查明是哪次运行、哪个步骤因什么失败或按条件跳过，以及发布方据此作了什么决定。相同提示可能来自不同原因，分别说明证据覆盖哪些实例。若根因仍未知，指出已证实到哪一步、缺哪项事实，以及什么证据能区分余下的解释。"
           }
         },
         {
           "locale": "en",
           "source": {
             "type": "inline",
-            "text": "Inspect failures first. On failure, timeout or no result, read available authorized errors, inputs, outputs, exits and logs before diagnosis/repair. Verify input matches dispatch intent. Silence, low CPU, missing output or timeout alone proves neither inactivity, a hang nor difficulty. Without evidence, leave causes unverified."
+            "text": "Inspect failures first. On failure, timeout or no result, read available authorized errors, inputs, outputs, exits and logs before diagnosis/repair. Verify input matches dispatch intent. Silence, low CPU, missing output or timeout alone proves neither inactivity, a hang nor difficulty. Without evidence, leave causes unverified.\n\nFor every problem, start with the result the user or caller expected and what they observed. Trace that operation through its inputs, decisions and calls. At each step ask why it happened until you identify the condition that triggered the symptom. Use original evidence to explain how that condition led to the top-level outcome. For example, if a release reports a conflict, identify the run and step, explain why the step failed or was skipped, and show how the publisher used that outcome. The same message can have different causes. Say which cases the evidence explains. If the root cause is still unknown, identify the last established link, the missing fact and the evidence that would distinguish the remaining explanations."
           }
         }
       ]
