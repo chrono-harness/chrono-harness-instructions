@@ -1,0 +1,36 @@
+name: Verify issue 155 worktree
+on:
+  push:
+    branches: [integration/155-hosted-worktree]
+permissions:
+  contents: read
+jobs:
+  origin:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d9590ba375fedc61a52966e6829f89a820177eb4
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Identify registered Git
+        run: |
+          digest=$(shasum -a 256 /usr/bin/git | cut -d' ' -f1)
+          echo "Runner Git SHA-256 $digest"
+          jq -e --arg digest "$digest" '.platforms["macos-aarch64"].configurations | any(.sha256 == $digest)' .chrono-harness/config.json
+      - uses: ./.chrono-harness/ci/fixed-components
+      - run: sh .chrono-harness/ci/install.sh
+      - name: Create integration worktree from dev and check fixed candidate
+        env:
+          CHRONO_CHECK_SOURCE: local
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/issue-155"
+          .chrono-harness/bin/chrono-worktree start --host-root . --config .chrono-harness/worktree.json --kind integration --name 155-inspect-authority --path "$root"
+          cd "$root"
+          test "$(git rev-parse HEAD)" = d9590ba375fedc61a52966e6829f89a820177eb4
+          git merge --ff-only 56eaa85c5f66c5a74aa1bc6100bc9599533e6b0f
+          test "$(git rev-parse HEAD)" = 56eaa85c5f66c5a74aa1bc6100bc9599533e6b0f
+          ./check.sh
+          .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json
