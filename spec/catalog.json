@@ -124,7 +124,10 @@
       "tag": "v0.1.17",
       "change": "changed",
       "state": "ready",
-      "evidence": ["https://github.com/chrono-harness/chrono-harness-instructions/issues/187"]
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/199",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49001074500"
+      ]
     },
     {
       "requirement": "instructions/consumer-necessity",
