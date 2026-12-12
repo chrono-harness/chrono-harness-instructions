@@ -71,9 +71,11 @@ fn equal_and_absent_digests(bytes: &[u8; 32]) {
     assert(!missing_left);
 }
 
-// The deployed shell passes the required names to the same checker exercised below.
-pub fn native_recipe() -> &'static str {
-    include_str!("../../../.chrono-harness/ci/native.sh")
+// Bind both entry points and the actual input to required_consumers.
+pub fn native_recipe() -> (&'static str, &'static str, &'static str) {
+    (include_str!("../../../check.sh"),
+     include_str!("../../../.chrono-harness/ci/native.sh"),
+     include_str!("../../../.chrono-harness/ci/native-check.json"))
 }
 
 #[cfg(verus_keep_ghost)]
@@ -242,21 +244,18 @@ mod required_consumers;
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn native_recipe_requires_actual_success_for_each_registered_consumer() {
-    let script = native_recipe();
-    let call = script
-        .lines()
-        .position(|line| {
-            line.starts_with("cargo run ") && line.contains("--example required_consumers -- ")
-        })
-        .unwrap();
-    let lines: Vec<_> = script.lines().collect();
-    assert!(lines[call - 1].starts_with("cargo test "));
-    assert!(lines[call - 1].ends_with("tee \"$scratch/tests.log\""));
-    assert!(lines[call].ends_with("\"$scratch/tests.log\" \\"));
-    let names: Vec<_> = lines[call + 1..]
+    let (entry, inner, declaration) = native_recipe();
+    assert!(entry.contains("component-check-v1"));
+    assert!(inner.contains("component-check-inner-v1"));
+    let request: serde_json::Value = serde_json::from_str(declaration).unwrap();
+    assert_eq!(request["product"], "crates/instructions/Cargo.toml");
+    assert_eq!(request["inner"]["path"], ".chrono-harness/ci/native.sh");
+    assert_eq!(request["dependencies"]["format_each"], true);
+    let names: Vec<_> = request["consumers"]["required"]
+        .as_array()
+        .unwrap()
         .iter()
-        .take_while(|line| line.starts_with("  "))
-        .map(|line| line.trim().trim_end_matches(" \\"))
+        .map(|name| name.as_str().unwrap())
         .collect();
     assert_eq!(
         names,
