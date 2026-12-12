@@ -20,10 +20,20 @@ mod release_observation;
 #[path = "../../../.chrono-harness/build_release.rs"]
 mod release_build;
 
+pub fn release_launcher() -> &'static str {
+    include_str!("../../../.chrono-harness/build-release.sh")
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
     use std::ffi::OsStr;
+    let launcher = release_launcher();
+    assert!(launcher.contains("platform=$1\ndist=$2\n"));
+    assert!(launcher.ends_with(concat!(
+        "rustc --edition=2024 \"$(dirname \"$0\")/build_release.rs\" -o \"$launcher/build\"\n",
+        "\"$launcher/build\" \"$0\" \"$platform\" \"$dist\"\n",
+    )));
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for fail in 0..=7 {
