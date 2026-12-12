@@ -121,7 +121,11 @@ mod native {
     #[test]
     fn hosted_installer_consumes_the_fixed_component_executables() {
         let source = deployed_ci_installer();
-        assert!(!source.lines().any(|line| line.trim_start().starts_with("chrono-ci)")));
+        assert!(
+            !source
+                .lines()
+                .any(|line| line.trim_start().starts_with("chrono-ci)"))
+        );
         assert!(source.contains(r#""$manager" -C "$mise_dir" install "http:$tool""#));
         assert!(source.contains(
             r#"chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?"#
