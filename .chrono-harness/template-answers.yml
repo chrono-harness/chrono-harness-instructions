@@ -94,7 +94,27 @@ native_check_keep_seconds: 0
 portable_guides: false
 project_guide: ''
 publisher_workflow: Release chrono-instructions
-release_plan: {}
+release_plan:
+    kind: binary
+    version: 0.1.16
+    binary: chrono-instructions
+    build: .chrono-harness/build-release.sh
+    dependabot_pin: true
+    release_files:
+    - docs/licenses/methodology-attribution.md
+    - docs/licenses/trureturing-Apache-2.0.txt
+    check:
+        name: check
+        file: check.yml
+    consumer:
+        repository: chrono-harness/chrono-harness-copier
+        branch: dev
+        workflow: base-tools.yml
+        pin: .config/mise/conf.d/chrono-harness.toml
+        jobs:
+        - install (ubuntu-24.04)
+        - install (macos-15)
+        step: Run the installed commands
 repository: chrono-harness/chrono-harness-instructions
 required_check: check
 roadmap_actions_lock: true
