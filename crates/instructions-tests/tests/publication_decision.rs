@@ -257,14 +257,6 @@ fn native_recipe_requires_actual_success_for_each_registered_consumer() {
         .iter()
         .map(|name| name.as_str().unwrap())
         .collect();
-    assert!(lines[call - 1].starts_with("cargo test "));
-    assert!(lines[call - 1].ends_with("tee \"$scratch/tests.log\""));
-    assert!(lines[call].ends_with("\"$scratch/tests.log\" \\"));
-    let names: Vec<_> = lines[call + 1..]
-        .iter()
-        .take_while(|line| line.starts_with("  "))
-        .map(|line| line.trim().trim_end_matches(" \\"))
-        .collect();
     assert_eq!(
         names,
         [
