@@ -101,7 +101,8 @@ mod host {
         let request: Request = serde_json::from_str(input)?;
         let object: Object = serde_json::from_str(source)?;
         let principal = name(&request.principal)?;
-        let machine = name(&request.machine)?;
+        let machine = &request.machine;
+        github_event::public_name(machine)?;
         let v4 = github_event::format_frame(&request.event, None)?;
         let prefix = if request.body.is_empty() {
             String::new()

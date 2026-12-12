@@ -81,6 +81,21 @@
       ]
     },
     {
+      "id": "instructions/event-machine",
+      "title": "在会话和 GitHub 工作事件中使用同一个公开机器名",
+      "behavior": "选择 collaboration.github-agent-identity 的宿主要求 Agent 在新会话首次回复显示 chrono-instructions machine 的输出。本机 v6 事件省略 machine 时使用同一解析器。",
+      "acceptance": [
+        "优先读取 ~/.chrono-harness/machine 的单行公开别名。配置错误或包含 IP 地址时失败，不回显原值。",
+        "配置缺失时以系统主机名计算 SHA-256，按固定词序生成四词名。相同输入跨会话稳定，不查询网络或公开系统输入。",
+        "预览、普通事件摘要和回读名称相同。代发保留原名，受保护操作仍按登记的 v5 绑定验签。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/189",
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/190"
+      ]
+    },
+    {
       "id": "instructions/engineering-issue-collaboration",
       "title": "在研发 Issue 中交接工作并逐项验收",
       "behavior": "选择 collaboration.github-contribution 的宿主按共用贡献约定跟踪研发 Issue。创建者列出可以独立勾选的验收结果，每个接手的 agent 及时在原 Issue 留言说明自己负责的工作。负责交付的 agent 在全部验收后及时关闭对应 Issue。",

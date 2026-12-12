@@ -299,13 +299,10 @@ fn omitted_machine_round_trips_as_a_stable_pseudonym_across_sessions() {
     let mut input = serde_json::to_value(sample()).unwrap();
     input.as_object_mut().unwrap().remove("machine");
     let first: ReportedEvent = serde_json::from_value(input.clone()).unwrap();
-    let (prefix, digest) = first.machine.split_at_checked(2).unwrap();
-    assert!(prefix == "m-" && digest.len() == 64);
-    assert!(
-        digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    );
+    let preview = chrono_instructions::dispatch(&["machine".into()]);
+    assert_eq!(preview.exit_code, 0);
+    assert_eq!(preview.stdout, format!("{}\n", first.machine));
+    assert!(preview.stderr.is_empty());
     assert_eq!(parse(&format(&first).unwrap()).unwrap(), first);
 
     input["session"] = "33333333-3333-4333-8333-333333333333".into();
@@ -316,62 +313,70 @@ fn omitted_machine_round_trips_as_a_stable_pseudonym_across_sessions() {
 }
 
 #[test]
-fn independent_system_ids_have_distinct_stable_public_aliases() {
-    use chrono_instructions::github_event::format_with_linux_machine_file;
+fn hostname_mapping_is_stable_and_does_not_publish_network_identifiers() {
+    use chrono_instructions::github_event::{WORDS, format_with_machine_source};
+    assert!(WORDS.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(
+        WORDS
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase()))
+    );
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("machine-id");
-    let mut input = serde_json::to_value(sample()).unwrap();
-    input.as_object_mut().unwrap().remove("machine");
-    let input = input.to_string();
-    for (id, expected) in [
-        (
-            "14189bf6140547cc9b62a9e5240bc4fb",
-            "m-956d6613832071c99d5769a18c0e004650e49ed6da366d1b6c6a8e31ac16fd91",
-        ),
-        (
-            "1e9c9f71687843b5b2c814a58cc5a95b",
-            "m-6d6a97661ef8892f3fddce5a95eb37559225ba9e90a7721ad6f3857a100cd5b8",
-        ),
+    let input = serde_json::to_string(&sample().fields).unwrap();
+    for (host, expected) in [
+        ("studio-a", "cozy-wood-barn-raven"),
+        ("Studio-A.", "cozy-wood-barn-raven"),
+        ("studio-b", "lagoon-apex-drift-sun"),
+        ("192.0.2.1", "clover-orchard-pastel-barley"),
+        ("ip-192-0-2-1.example", "orange-moon-noble-winter"),
     ] {
-        for contents in [id.to_owned(), format!("{id}\n")] {
-            std::fs::write(&path, contents).unwrap();
-            let frame = format_with_linux_machine_file(&input, &path).unwrap();
-            assert!(!frame.contains(id));
-            assert_eq!(parse(&frame).unwrap().machine, expected);
-        }
+        let frame = format_with_machine_source(&input, dir.path(), || Ok(host.into())).unwrap();
+        assert!(!frame.contains(host));
+        assert_eq!(parse(&frame).unwrap().machine, expected);
     }
+    assert!(format_with_machine_source(&input, dir.path(), || Ok(vec![])).is_err());
+    assert!(format_with_machine_source(&input, dir.path(), || Err("unavailable".into())).is_err());
 }
 
 #[test]
-fn unavailable_local_identity_preserves_explicit_origin_and_reports_a_safe_error() {
-    use chrono_instructions::github_event::format_with_linux_machine_file;
+fn machine_configuration_precedes_hostname_and_invalid_input_stays_private() {
+    use chrono_instructions::github_event::format_with_machine_source;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("machine-id");
+    let config = dir.path().join(".chrono-harness/machine");
+    std::fs::create_dir(config.parent().unwrap()).unwrap();
     let event = sample();
-    let mut input = serde_json::to_value(&event).unwrap();
+    let local = serde_json::to_string(&event.fields).unwrap();
+    let run = |input: &str| {
+        format_with_machine_source(input, dir.path(), || panic!("unexpected hostname lookup"))
+    };
+    for text in ["desk-7", "desk-7\n", "desk-7\r\n"] {
+        std::fs::write(&config, text).unwrap();
+        assert_eq!(parse(&run(&local).unwrap()).unwrap().machine, "desk-7");
+    }
+    for bad in [
+        "",
+        "not public",
+        "desk\nother",
+        "192.0.2.1",
+        "2001:db8::1",
+        "ip-192-0-2-1",
+        &"x".repeat(101),
+    ] {
+        std::fs::write(&config, bad).unwrap();
+        let error = run(&local).unwrap_err();
+        assert!(error.contains("~/.chrono-harness/machine"));
+        assert!(bad.is_empty() || !error.contains(bad));
+    }
+    std::fs::write(&config, [0xff]).unwrap();
+    assert!(run(&local).is_err());
+    std::fs::remove_file(&config).unwrap();
+    std::fs::create_dir(&config).unwrap();
+    assert!(run(&local).is_err());
     assert_eq!(
-        parse(&format_with_linux_machine_file(&input.to_string(), &path).unwrap()).unwrap(),
+        parse(&run(&serde_json::to_string(&event).unwrap()).unwrap()).unwrap(),
         event
     );
-    input.as_object_mut().unwrap().remove("machine");
-    let input = input.to_string();
-    let missing = format_with_linux_machine_file(&input, &path).unwrap_err();
-    assert!(missing.contains("reading machine-id"));
-    assert!(missing.contains("public machine alias"));
-    for id in [
-        "",
-        "uninitialized",
-        "private-data-that-must-not-be-echoed",
-        "00000000000000000000000000000000",
-        "ffffffffffffffffffffffffffffffff",
-    ] {
-        std::fs::write(&path, id).unwrap();
-        let error = format_with_linux_machine_file(&input, &path).unwrap_err();
-        assert!(error.contains("public machine alias"));
-        assert!(id.is_empty() || !error.contains(id));
-    }
 }
-
 #[test]
 fn v4_preserves_its_model_and_never_uses_the_readers_machine() {
     let old = "<!-- chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 parent=- task=a1000000-0000-4000-8000-000000000000 -->\n**Agent** `codex/root` · **session** `058ca5a5-1923-4ec4-8cf6-74a1694a510d` · **model** `gpt-5.4` · **action** `review` · **state** `succeeded` · **target** `self`\n<!-- /chrono-agent:v4 event=e1000000-0000-4000-b000-000000000000 -->";
@@ -384,7 +389,17 @@ fn v4_preserves_its_model_and_never_uses_the_readers_machine() {
 #[test]
 fn machine_must_fit_on_one_visible_line() {
     let mut event = sample();
-    for name in ["", "bad name", "x\ny", "x`y", "-prefix", &"a".repeat(101)] {
+    for name in [
+        "",
+        "bad name",
+        "x\ny",
+        "x`y",
+        "-prefix",
+        &"a".repeat(101),
+        "192.0.2.1",
+        "ip-192-0-2-1",
+        "2001:db8::1",
+    ] {
         event.machine = name.into();
         assert!(format(&event).is_err(), "{name:?}");
     }
