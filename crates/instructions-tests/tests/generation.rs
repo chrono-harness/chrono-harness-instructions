@@ -1676,6 +1676,88 @@ fn live_rule_selection_follows_upstream_and_preserves_local_work() {
 }
 
 #[test]
+fn embedded_trace_binds_the_installed_catalog_without_rewriting_the_guide() {
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    let host = TempDir::new().unwrap();
+    let selection = host.path().join(".chrono-harness/rules.json");
+    fs::create_dir(selection.parent().unwrap()).unwrap();
+    let policy = json!({"mode":"only","include":["cost.measure","cost.measure"]});
+    fs::write(&selection, policy.to_string()).unwrap();
+    let trace = || -> Value {
+        let result = dispatch(&[
+            "rules".into(),
+            "--host-root".into(),
+            host.path().into(),
+            "--trace".into(),
+            "--embedded".into(),
+        ]);
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        serde_json::from_str(&result.stdout).unwrap()
+    };
+    let missing = trace();
+    assert_eq!(missing["guide"]["state"], "missing");
+    let locale = std::env::var("CHRONO_INSTRUCTIONS_LOCALE").unwrap_or_else(|_| "zh-CN".into());
+    let url = if locale == "en" {
+        "embedded:rules.en.json"
+    } else {
+        "embedded:rules.json"
+    };
+    let feed = dispatch(&[
+        "publish-rules".into(),
+        "--locale".into(),
+        locale.clone().into(),
+    ]);
+    assert_eq!(feed.exit_code, 0);
+    let bytes = feed.stdout.into_bytes();
+    let digest = |data: &[u8]| {
+        Sha256::digest(data)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    assert_eq!(
+        missing["source"],
+        json!({"url":url,"locale":locale,"sha256":digest(&bytes)})
+    );
+    test_support::sync_rules(host.path(), || Ok(bytes.clone())).unwrap();
+    let current = trace();
+    assert_eq!(current["guide"]["state"], "current");
+    assert_eq!(current["guide"]["agents_alias"], true);
+    assert_eq!(current["use"], "unknown");
+    let selected: Vec<_> = current["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rule| rule["selected"] == true)
+        .collect();
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0]["id"], "cost.measure");
+    let mut changed: Value = serde_json::from_slice(&bytes).unwrap();
+    let rule = changed["rules"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|rule| rule["id"] == "cost.measure")
+        .unwrap();
+    assert_eq!(
+        selected[0]["sha256"],
+        digest(rule["text"].as_str().unwrap().as_bytes())
+    );
+    rule["text"] = json!("Different rule version");
+    test_support::sync_rules(host.path(), || Ok(serde_json::to_vec(&changed).unwrap())).unwrap();
+    let path = host.path().join("CLAUDE.md");
+    let installed = fs::read(&path).unwrap();
+    assert_eq!(trace()["guide"]["state"], "stale");
+    fs::write(&selection, r#"{"mode":"off"}"#).unwrap();
+    let off = trace();
+    assert_eq!(off["guide"]["state"], "stale");
+    assert_eq!(off["source"], Value::Null);
+    assert_eq!(off["rules"], json!([]));
+    assert_eq!(fs::read(path).unwrap(), installed);
+}
+
+#[test]
 fn rule_trace_distinguishes_selection_projection_and_actual_use() {
     use chrono_instructions::test_support::{sync_rules, trace_rules};
     use serde_json::{Value, json};

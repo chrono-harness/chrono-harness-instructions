@@ -26,6 +26,8 @@ Issue 分类、分支命名、PR 的关联与关闭及宿主选择方式见[贡�
 
 使用 `chrono-instructions rules --host-root . --trace` 只读核对继承规则。JSON 中的 `selection` 给出宿主策略和输入摘要，`source` 指向此次读取的语言、URL 和原始发布数据的 SHA-256。每项 `rules` 保留 ID、正文 SHA-256 和是否选中。关闭或空白名单时不联网，来源为空。固定宿主提交和这些摘要后再比较两次读取。
 
+固定程序版本后，跨仓查询用 `chrono-instructions rules --host-root . --trace --embedded` 离线核对相同宿主。此时 `source.url` 为 `embedded:rules.json` 或 `embedded:rules.en.json`，摘要取自同一程序按该语言执行 `publish-rules` 的输出。按目录摘要、语言、ID 和正文摘要区分规则。只有选中且受管块为 `current` 的规则才计入当前指南，别名不重复计数。此结果只针对本次内置目录，线上发布可能已前移。
+
 `guide` 单列 CLAUDE.md 的摘要、AGENTS.md 是否为正式别名以及宿主自有段落的字节区间 `[start,end)`。受管块与本次选择逐字相同为 `current`，不同为 `stale`，缺少文件或受管块为 `missing`。查询成功退出 0，读取或校验失败退出 1。实际采用 `use` 保持 `unknown`，由执行者用读取的指南摘要、规则 ID 和具体行动补证。单独引用、生成或选择一条规则都无法证明执行者用过它。
 
 缺省时接纳全部上游基础规则，包括今后新增的 ID。需要定制时，在本仓 `.chrono-harness/rules.json` 选择一种写法。
