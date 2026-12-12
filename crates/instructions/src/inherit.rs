@@ -63,7 +63,7 @@ struct Rule {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
 enum Selection {
     All {
@@ -158,13 +158,14 @@ pub(super) fn read(
     root: &Path,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<String, String> {
-    read_selected(Selection::read(root)?, fetch)
+    read_selected(&Selection::read(root)?, fetch, |_, _| {})
 }
 
 #[cfg(not(verus_keep_ghost))]
 fn read_selected(
-    selection: Selection,
+    selection: &Selection,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
+    mut observe: impl FnMut(&Rule, bool),
 ) -> Result<String, String> {
     let (mode, names) = selection.policy();
     if !rule_selection::needs_feed(&mode, names.map_or(0, BTreeSet::len)) {
@@ -188,16 +189,118 @@ fn read_selected(
             previous.as_ref().map(String::as_bytes),
         ) {
             Row::Invalid => return Err(format!("empty or duplicate upstream rule: {}", rule.id)),
-            Row::Omit => (),
-            Row::Publish => append_rule(
-                &mut result,
-                feed.notice.as_bytes(),
-                rule.id.as_bytes(),
-                rule.text.as_bytes(),
-            ),
+            Row::Omit => observe(&rule, false),
+            Row::Publish => {
+                observe(&rule, true);
+                append_rule(
+                    &mut result,
+                    feed.notice.as_bytes(),
+                    rule.id.as_bytes(),
+                    rule.text.as_bytes(),
+                )
+            }
         }
     }
     String::from_utf8(result).map_err(|error| error.to_string())
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn inputs(root: &Path) -> Result<(Option<super::transaction::Snapshot>, Selection), String> {
+    use super::{MANIFEST, metadata, regular};
+    if !root.is_dir() {
+        return Err(format!("host root is not a directory: {}", root.display()));
+    }
+    super::parents(root, MANIFEST, &mut BTreeSet::new())?;
+    if metadata(&root.join(MANIFEST))?.is_some() {
+        return Err("host uses a local instruction manifest; use generate".into());
+    }
+    let selected = regular(&root.join(CONFIG))?;
+    let selection = match &selected {
+        Some(input) => {
+            serde_json::from_slice(&input.bytes).map_err(|error| format!("{CONFIG}: {error}"))?
+        }
+        None => Selection::All {
+            exclude: BTreeSet::new(),
+        },
+    };
+    Ok((selected, selection))
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn managed_block(text: &str) -> Result<Vec<u8>, String> {
+    if !rule_selection::safe_projection(text.as_bytes(), super::RESERVED) {
+        return Err("upstream rules contain reserved guide delimiters".into());
+    }
+    Ok([super::BEGIN, &[LF], text.as_bytes(), super::END].concat())
+}
+
+/// Inspect the same projection as sync without creating a transaction or writing the guide.
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn trace(
+    root: &Path,
+    download: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<String, String> {
+    use serde_json::{Value, json};
+    let digest = |bytes: &[u8]| {
+        super::transaction::sha256(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let (input, selection) = inputs(root)?;
+    let mut source = Value::Null;
+    let mut rules = Vec::new();
+    let text = read_selected(
+        &selection,
+        || {
+            let (locale, url) = endpoint()?;
+            let bytes = download(&url)?;
+            source = json!({"url":url,"locale":locale,"sha256":digest(&bytes)});
+            Ok(bytes)
+        },
+        |rule, selected| {
+            rules.push(
+                json!({"id":rule.id,"selected":selected,"sha256":digest(rule.text.as_bytes())}),
+            );
+        },
+    )?;
+    let block = managed_block(&text)?;
+    let mut changes = Vec::new();
+    let alias = super::root_guides(root, &block, &mut changes)?;
+    let guide = changes
+        .iter()
+        .find(|change| change.path == root.join("CLAUDE.md"))
+        .ok_or("missing canonical guide projection")?;
+    let mut ranges = Vec::new();
+    let mut state = "missing";
+    let sha256 = guide.before.as_ref().map(|before| {
+        let bytes = &before.bytes;
+        // root_guides already required unambiguous, well-ordered delimiters.
+        match (
+            super::positions(bytes, super::BEGIN).first(),
+            super::positions(bytes, super::END).first(),
+        ) {
+            (Some(start), Some(end)) => {
+                state = if guide.unchanged() {
+                    "current"
+                } else {
+                    "stale"
+                };
+                ranges.extend([[0, *start], [end + super::END.len(), bytes.len()]]);
+            }
+            _ => ranges.push([0, bytes.len()]),
+        }
+        digest(bytes)
+    });
+    ranges.retain(|[a, b]| a < b);
+    let observation = json!({
+        "selection":{"path":CONFIG,"sha256":input.as_ref().map(|s| digest(&s.bytes)),"policy":selection},
+        "source":source, "rules":rules,
+        "guide":{"path":"CLAUDE.md","sha256":sha256,"state":state,"agents_alias":alias,
+            "expected_block_sha256":digest(&block),"host_ranges":ranges},
+        "use":"unknown"
+    });
+    Ok(format!("{observation}\n"))
 }
 
 /// Publish a materialized guide while preserving host text and the literal root alias.
@@ -206,30 +309,13 @@ pub(super) fn sync(
     host: &Path,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<Vec<std::path::PathBuf>, String> {
-    use super::{BEGIN, END, Fault, MANIFEST, RESERVED, metadata, regular, transaction};
+    use super::{Fault, MANIFEST, transaction};
     use std::collections::BTreeMap;
 
     transaction::run(host, Fault::default(), |root| {
-        super::parents(root, MANIFEST, &mut BTreeSet::new())?;
-        if metadata(&root.join(MANIFEST))?.is_some() {
-            return Err("host uses a local instruction manifest; use generate".into());
-        }
-        let selected = regular(&root.join(CONFIG))?;
-        let selection = match &selected {
-            Some(input) => serde_json::from_slice(&input.bytes)
-                .map_err(|error| format!("{CONFIG}: {error}"))?,
-            None => Selection::All {
-                exclude: BTreeSet::new(),
-            },
-        };
-        let text = read_selected(selection, fetch)?;
-        if !rule_selection::safe_projection(text.as_bytes(), RESERVED) {
-            return Err("upstream rules contain reserved guide delimiters".into());
-        }
-        let mut block = BEGIN.to_vec();
-        block.push(LF);
-        block.extend_from_slice(text.as_bytes());
-        block.extend_from_slice(END);
+        let (selected, selection) = inputs(root)?;
+        let text = read_selected(&selection, fetch, |_, _| {})?;
+        let block = managed_block(&text)?;
         let mut changes = vec![];
         let alias = super::root_guides(root, &block, &mut changes)?;
         let mut observed = BTreeMap::new();
@@ -253,12 +339,21 @@ pub(super) fn sync(
 
 #[cfg(not(verus_keep_ghost))]
 pub(super) fn fetch() -> Result<Vec<u8>, String> {
-    let filename = match std::env::var("CHRONO_INSTRUCTIONS_LOCALE").as_deref() {
-        Ok("en") => "rules.en.json",
-        Ok("zh-CN") | Err(std::env::VarError::NotPresent) => "rules.json",
+    download(&endpoint()?.1)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn endpoint() -> Result<(&'static str, String), String> {
+    let (locale, filename) = match std::env::var("CHRONO_INSTRUCTIONS_LOCALE").as_deref() {
+        Ok("en") => ("en", "rules.en.json"),
+        Ok("zh-CN") | Err(std::env::VarError::NotPresent) => ("zh-CN", "rules.json"),
         _ => return Err("CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into()),
     };
-    let url = format!("{CHANNEL}/{filename}");
+    Ok((locale, format!("{CHANNEL}/{filename}")))
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn download(url: &str) -> Result<Vec<u8>, String> {
     let output = Command::new("curl")
         .args([
             "-q",
@@ -274,7 +369,7 @@ pub(super) fn fetch() -> Result<Vec<u8>, String> {
             "30",
             "--max-filesize",
             "4194304",
-            &url,
+            url,
         ])
         .output()
         .map_err(|e| format!("fetch upstream rules: {e}"))?;

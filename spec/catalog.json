@@ -55,6 +55,7 @@
       "behavior": "独立宿主通过公开入口选择规则、接收上游更新并发布多个输出。部分失败须保全已有用户内容。",
       "acceptance": [
         "改变上游选中规则后，宿主受管内容反映新规则，宿主自有段落仍能逐字读取。",
+        "rules --trace 只读返回选择策略、发布来源和各规则正文摘要，区分已选和已排除，按本次语言与内容核对受管块并定位宿主自有段落。实际使用须由执行者另行提供依据。",
         "中途发生写入失败时，先前已写目标恢复到适用的原内容，有冲突的原件保留并报告其位置。"
       ],
       "requires": [
@@ -118,6 +119,27 @@
     }
   ],
   "deliveries": [
+    {
+      "requirement": "instructions/host-selection-and-rollback",
+      "tag": "v0.1.17",
+      "change": "changed",
+      "state": "ready",
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-instructions/issues/187"]
+    },
+    {
+      "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.17",
+      "change": "changed",
+      "state": "ready",
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-instructions/pull/194"]
+    },
+    {
+      "requirement": "instructions/event-machine",
+      "tag": "v0.1.17",
+      "change": "added",
+      "state": "ready",
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-instructions/pull/192"]
+    },
     {
       "requirement": "instructions/engineering-issue-collaboration",
       "tag": "v0.1.14",
