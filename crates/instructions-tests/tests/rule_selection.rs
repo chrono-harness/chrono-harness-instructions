@@ -18,6 +18,31 @@ use vstd::vpanic as panic;
 mod release_observation;
 
 verus! {
+fn release_build_adapter() -> (recipe: &'static str) {
+    include_str!("../../../.chrono-harness/build-release.sh")
+}
+}
+
+/// The deployed recipe must check the same executable it copies into the release.
+#[test]
+fn release_build_observes_the_generated_guide_before_copying_the_binary() {
+    let recipe = release_build_adapter();
+    let mut commands = recipe.lines().map(str::trim);
+    for command in [
+        r#"binary="$CARGO_TARGET_DIR/release/chrono-instructions""#,
+        r#""$binary" sync-rules --host-root "$host""#,
+        r#"target=$(readlink "$host/AGENTS.md")"#,
+        r#"--example release_observation -- "$target" "$host/AGENTS.md""#,
+        r#"cp "$binary" "$dist/chrono-instructions-$platform""#,
+    ] {
+        assert!(
+            commands.any(|line| line == command),
+            "missing or out of order: {command}"
+        );
+    }
+}
+
+verus! {
 
 #[cfg(verus_keep_ghost)]
 fn catalog_admission_requires_the_declared_schema_and_skill_limits(
