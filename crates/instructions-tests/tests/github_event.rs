@@ -140,6 +140,21 @@ fn validates_targets_ids_and_emitted_fields() {
     }
     e = sample();
     e.fields.session = e.fields.session.replace("4ec4", "7ec4");
+    e.fields.parent = "run_parent.2".into();
+    assert_eq!(parse(&format(&e).unwrap()).unwrap(), e);
+    e.fields.session = "thread_A1:node/42".into();
+    assert_eq!(parse(&format(&e).unwrap()).unwrap(), e);
+    for invalid in ["", "-", "x\ny", "a`b", "x -->", "two words"] {
+        e.fields.session = invalid.into();
+        assert!(format(&e).is_err());
+        e.fields.session = "run_X".into();
+        if invalid != "-" {
+            e.fields.parent = invalid.into();
+            assert!(format(&e).is_err());
+        }
+        e.fields.parent = "-".into();
+    }
+    e.fields.task = "not-a-task-uuid".into();
     assert!(format(&e).is_err());
     e = sample();
     e.fields.event = e.fields.task.clone();

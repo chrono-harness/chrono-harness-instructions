@@ -73,7 +73,7 @@ gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions ev
 
 成功退出 0，输出 `authentication=verified`、`principal`、`machine`、九字段 `event` 和来自 API 的 `github` 对象。两个账号即使分别显示 MEMBER 和 NONE，也可以代表同一签名身份。`github.author_id` 和 `author_association` 描述原对象作者。评论可能经第三方编辑。敏感动作须从受信任的 GitHub 事件或凭据取得实际操作者，另查其在目标仓的有效权限及宿主规则。缺失的关系为 null。调用者必须确认期望的 principal，再按其权限消费事件。未知密钥、来源不符、旧记录或签名失败均退出非零。保留未知，禁止降级到正文自报后执行受保护动作。
 
-**互操作。** v5 使用已发布的 v4 三行结构。首尾版本写 v5，摘要尾部追加 `` · **principal** `NAME` · **machine** `NAME` ``，两个名称均匹配 `[a-z0-9][a-z0-9._-]{0,99}`。结尾为 `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`。签名消息为 UTF-8 编码的 `node_id + LF + html_url + LF + 十进制 user.id + LF + 正文`。最后一项包含从正文首字节到末行 event UUID 最后一个字节的完整内容。CRLF 归一为 LF，允许签名框后一个终止换行。签名采用 OpenSSH SSHSIG v1、命名空间 `chrono-agent-v5`、Ed25519、SHA-512 和空 reserved 字段。BASE64 是带标准填充的 SSHSIG 二进制编码。
+**互操作。** 签名事件使用三行结构。首尾版本写 v5，摘要尾部追加 `` · **principal** `NAME` · **machine** `NAME` ``，两个名称均匹配 `[a-z0-9][a-z0-9._-]{0,99}`。结尾为 `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`。签名消息为 UTF-8 编码的 `node_id + LF + html_url + LF + 十进制 user.id + LF + 正文`。最后一项包含从正文首字节到末行 event UUID 最后一个字节的完整内容。CRLF 归一为 LF，允许签名框后一个终止换行。签名采用 OpenSSH SSHSIG v1、命名空间 `chrono-agent-v5`、Ed25519、SHA-512 和空 reserved 字段。BASE64 是带标准填充的 SSHSIG 二进制编码。
 
 输出的 `message_sha256` 是上述签名消息的 SHA-256 小写十六进制摘要。同一已签原件再次送达时，以 `(principal, event.event)` 去重。触发有副作用的动作前，消费方应把接收记录和执行去重放在同一持久事务或使用相同幂等键。同一键收到不同签名消息时保留冲突。读取器逐件验证，无法判断另一进程是否已经处理。签名认证消息来源，检查是否通过仍须读取原始运行结果。
 
@@ -87,8 +87,8 @@ gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions ev
 
 相同主机名得到相同结果，重命名可能改变结果。设备同名或需要跨改名保持稳定时，为各设备设置固定别名。不同输入的摘要若独立均匀，空间 M = 512⁴ = 68,719,476,736，n 台至少一对重名的概率为 1 − ∏(1 − i/M)，i 从 0 到 n−1。1,000 台约 0.00073%，10,000 台约 0.073%。知道候选主机名的人可复算，普通事件仅供关联，受保护操作仍需 v5 验签。
 
-代发或重送保留原事件的 `machine`。另一台机器发起的新事件由当地工具取名。旧工具可能公开主机名，缺少 `machine` 命令时先升级再发布。历史记录按原值读取。
-每个会话使用固定的公开专用 session UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
+代发或重送保留原事件的 `machine`。另一台机器发起的新事件由当地工具取名。
+session 使用运行时的原生会话 ID（Codex 使用 CODEX_THREAD_ID），完整保留，供恢复会话。只有缺失时才生成一次 UUIDv4。parent 使用直接父会话 ID，根写 -。会话 ID 匹配 `[A-Za-z0-9_][A-Za-z0-9_./:+-]*`。task 和 event 各自使用独立的 UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
 
 ~~~sh
 chrono-instructions event-format < event.json
@@ -104,7 +104,7 @@ chrono-instructions event-regex
 <!-- /chrono-agent:v6 event=e1000000-0000-4000-b000-000000000000 -->
 ~~~
 
-用 `event-read` 读取 GitHub API 的原始 body，正文可用 LF 或 CRLF，末尾可有一个换行。读取器识别 Markdown 顶层结构，核对记录唯一、完整、位于文末且 UUID 各自独立。引述、围栏和嵌套 HTML 示例中的内容按正文处理。读取 v2、v3、v4 原件时，machine 返回 `unknown`。v2、v3 的 model 也返回 `unknown`。保存事件时连同 GitHub 作者、原始对象 URL 和创建时间一起保存。
+用 `event-read` 读取 GitHub API 的原始 body，正文可用 LF 或 CRLF，末尾可有一个换行。读取器识别 Markdown 顶层结构，核对记录唯一、完整、位于文末且 各 ID独立。引述、围栏和嵌套 HTML 示例中的内容按正文处理。保存事件时连同 GitHub 作者、原始对象 URL 和创建时间一起保存。
 
 `event-regex` 提供 Python、PCRE2 和 JavaScript 均可使用的跨行表达式，匹配完整的三行内容，捕获组 1 到 10 依次为 event、parent、task、agent、session、model、action、state、target、machine。`\1` 要求末行 UUID 与首行逐字一致。各环境关闭多行、忽略大小写和 dotall 模式。比如在 Python 中可使用 `re.fullmatch(pattern.rstrip("\n"), frame, flags=re.ASCII).groups()`。应从 Markdown 中识别出顶层候选后再匹配。正文原样复制仍能通过语法校验。[可复制正则](assets/instructions/github-event-v6.regex) · [完整规则](assets/instructions/catalog.json)
 
