@@ -17,28 +17,93 @@ use vstd::vpanic as panic;
 #[path = "../examples/release_observation.rs"]
 mod release_observation;
 
-verus! {
-fn release_build_adapter() -> (recipe: &'static str) {
-    include_str!("../../../.chrono-harness/build-release.sh")
-}
-}
+#[path = "../../../.chrono-harness/build_release.rs"]
+mod release_build;
 
-/// The deployed recipe must check the same executable it copies into the release.
+#[cfg(not(verus_keep_ghost))]
 #[test]
-fn release_build_observes_the_generated_guide_before_copying_the_binary() {
-    let recipe = release_build_adapter();
-    let mut commands = recipe.lines().map(str::trim);
-    for command in [
-        r#"binary="$CARGO_TARGET_DIR/release/chrono-instructions""#,
-        r#""$binary" sync-rules --host-root "$host""#,
-        r#"target=$(readlink "$host/AGENTS.md")"#,
-        r#"--example release_observation -- "$target" "$host/AGENTS.md""#,
-        r#"cp "$binary" "$dist/chrono-instructions-$platform""#,
-    ] {
-        assert!(
-            commands.any(|line| line == command),
-            "missing or out of order: {command}"
+fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
+    use std::ffi::OsStr;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for fail in 0..=7 {
+        let mut calls = vec![];
+        let result = release_build::build(
+            OsStr::new("build-release.sh"),
+            OsStr::new("linux-x86_64"),
+            OsStr::new("dist with spaces"),
+            Some("target dir".into()),
+            Some(root.into()),
+            |command, capture| {
+                let mut args = vec![command.get_program().to_string_lossy().into_owned()];
+                args.extend(command.get_args().map(|a| a.to_string_lossy().into_owned()));
+                let step = calls.len();
+                assert_eq!(capture, step == 4);
+                calls.push(args);
+                if fail == step {
+                    return Err(37);
+                }
+                if step == 2 {
+                    std::fs::create_dir_all(root.join("guide/.chrono-harness")).unwrap();
+                }
+                if step == 3 {
+                    assert_eq!(
+                        std::fs::read(root.join("guide/CLAUDE.md")).unwrap(),
+                        b"Local setup.\n"
+                    );
+                    assert_eq!(
+                        std::fs::read(root.join("guide/.chrono-harness/rules.json")).unwrap(),
+                        b"{\"mode\":\"off\"}\n"
+                    );
+                }
+                Ok(if capture {
+                    b"CLAUDE.md\n".to_vec()
+                } else {
+                    vec![]
+                })
+            },
         );
+        assert_eq!(result, if fail == 7 { Ok(()) } else { Err(37) });
+        assert_eq!(calls.len(), (fail + 1).min(7));
+        let binary = "target dir/release/chrono-instructions";
+        let host = root.join("guide");
+        let host = host.to_str().unwrap();
+        let guide = format!("{host}/AGENTS.md");
+        let config = format!("{host}/.chrono-harness");
+        let expected = vec![
+            vec![
+                "cargo",
+                "build",
+                "--release",
+                "--locked",
+                "--manifest-path",
+                "crates/instructions/Cargo.toml",
+            ],
+            vec![binary, "--help"],
+            vec!["mkdir", "-p", &config],
+            vec![binary, "sync-rules", "--host-root", host],
+            vec!["readlink", &guide],
+            vec![
+                "cargo",
+                "run",
+                "--quiet",
+                "--locked",
+                "--release",
+                "--manifest-path",
+                "crates/instructions-tests/Cargo.toml",
+                "--example",
+                "release_observation",
+                "--",
+                "CLAUDE.md",
+                &guide,
+            ],
+            vec![
+                "cp",
+                binary,
+                "dist with spaces/chrono-instructions-linux-x86_64",
+            ],
+        ];
+        assert_eq!(calls, expected[..calls.len()]);
     }
 }
 
