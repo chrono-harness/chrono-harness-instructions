@@ -324,7 +324,6 @@ mod origin_machine {
     use super::{AgentEvent, ReportedEvent};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
 
     #[derive(Deserialize, Default)]
     #[serde(untagged)]
@@ -347,15 +346,11 @@ mod origin_machine {
     impl Input {
         fn resolve(
             self,
-            local_id: impl FnOnce() -> Result<[u8; 16], String>,
+            local: impl FnOnce() -> Result<String, String>,
         ) -> Result<ReportedEvent, String> {
             let machine = match self.machine {
                 Machine::Alias(alias) => alias,
-                Machine::Local => local_id().and_then(pseudonym).map_err(|e| {
-                    format!(
-                        "cannot derive local machine: {e}. Supply the origin's public machine alias"
-                    )
-                })?,
+                Machine::Local => local()?,
             };
             Ok(ReportedEvent {
                 fields: self.fields,
@@ -368,76 +363,167 @@ mod origin_machine {
         type Error = String;
 
         fn try_from(input: Input) -> Result<Self, String> {
-            input.resolve(local_id)
+            input.resolve(local)
         }
     }
 
-    fn pseudonym(id: [u8; 16]) -> Result<String, String> {
-        if id == [0; 16] || id == [0xff; 16] {
-            return Err("unassigned system machine ID".into());
+    // The order is part of the hostname/v1 mapping. Four independent 9-bit indices.
+    pub const WORDS: [&str; 512] = [
+        "acorn", "air", "alder", "almond", "alpine", "amber", "anchor", "angle", "apex", "apple",
+        "april", "apron", "aqua", "arch", "arctic", "arena", "armor", "arrow", "art", "ash",
+        "atlas", "atom", "attic", "auburn", "aura", "autumn", "avenue", "axis", "azure", "badge",
+        "baker", "balance", "ballet", "balm", "bamboo", "band", "bank", "bark", "barley", "barn",
+        "base", "basil", "basin", "basket", "bay", "beach", "beam", "bean", "beech", "bell",
+        "bench", "berry", "birch", "blade", "blank", "blaze", "block", "bloom", "blue", "board",
+        "boat", "bold", "bolt", "bone", "book", "boot", "bowl", "braid", "branch", "brass",
+        "brave", "bread", "breeze", "brick", "bridge", "bright", "bronze", "brook", "brown",
+        "brush", "bubble", "bud", "cabin", "cable", "cactus", "cafe", "cake", "calm", "candle",
+        "candy", "canoe", "canvas", "canyon", "cape", "car", "card", "cargo", "carpet", "cart",
+        "cash", "cave", "cedar", "cellar", "cello", "chai", "chalk", "charm", "cherry", "chest",
+        "chill", "chip", "cider", "circle", "citrus", "clay", "clear", "cliff", "clock", "cloud",
+        "clover", "coast", "coat", "cobalt", "cocoa", "code", "coffee", "coin", "cold", "comet",
+        "compass", "copper", "coral", "corn", "cotton", "cove", "cozy", "craft", "crane", "cream",
+        "creek", "crest", "crisp", "crown", "crystal", "cube", "cup", "curve", "cyan", "cycle",
+        "daisy", "dance", "dark", "dawn", "day", "deck", "deep", "delta", "desert", "dew",
+        "diamond", "disk", "dock", "door", "dot", "dragon", "dream", "drift", "drop", "drum",
+        "dune", "dusk", "dust", "earth", "east", "easy", "echo", "edge", "elder", "elm", "ember",
+        "emerald", "energy", "engine", "evening", "fabric", "fair", "fall", "farm", "feather",
+        "fence", "fern", "ferry", "field", "fig", "fire", "firefly", "flag", "flame", "flash",
+        "flint", "float", "floor", "flower", "flute", "flux", "focus", "fog", "forest", "fork",
+        "fountain", "frame", "fresh", "frost", "fruit", "fuel", "gallery", "garden", "gate",
+        "gear", "gem", "giant", "gift", "glass", "globe", "glow", "gold", "grace", "grain",
+        "grand", "grape", "grass", "gravel", "gray", "green", "grove", "gust", "halo", "hammer",
+        "harbor", "harvest", "haven", "hazel", "heart", "heath", "hedge", "herb", "high", "hill",
+        "hollow", "home", "honey", "hope", "horizon", "hour", "house", "ice", "image", "indigo",
+        "ink", "inlet", "iris", "iron", "island", "ivory", "jade", "jar", "jasmine", "jazz", "jet",
+        "jewel", "juice", "july", "june", "jungle", "kettle", "key", "kiln", "kite", "kiwi",
+        "lace", "lagoon", "lake", "lamp", "land", "lane", "larch", "laser", "lava", "leaf",
+        "lemon", "lens", "level", "light", "lilac", "lily", "lime", "linen", "link", "lock",
+        "loft", "log", "lotus", "luck", "lunar", "lyric", "magic", "mango", "maple", "marble",
+        "march", "mast", "maze", "meadow", "melody", "melon", "mesa", "metal", "mint", "mirror",
+        "mist", "moon", "morning", "moss", "mount", "mural", "music", "name", "navy", "needle",
+        "neon", "nest", "night", "noble", "north", "note", "nut", "oak", "oasis", "oat", "ocean",
+        "office", "olive", "onion", "onyx", "opal", "open", "orange", "orbit", "orchard", "orchid",
+        "oval", "palm", "paper", "park", "pastel", "path", "peach", "peak", "pearl", "pebble",
+        "petal", "piano", "pine", "pink", "pipe", "pixel", "pizza", "plain", "plane", "plate",
+        "plum", "polar", "pond", "pool", "popcorn", "poppy", "port", "prism", "pulse", "purple",
+        "puzzle", "quartz", "queen", "quiet", "quilt", "radar", "radio", "rail", "rain", "rainbow",
+        "raven", "red", "reed", "reef", "rice", "ridge", "ring", "ripple", "river", "road",
+        "robin", "rock", "root", "rope", "rose", "round", "royal", "ruby", "sail", "salt", "sand",
+        "satin", "scene", "score", "sea", "seal", "seed", "shade", "shadow", "shell", "shore",
+        "silver", "simple", "sky", "slate", "slope", "small", "smile", "smoke", "smooth", "snow",
+        "soft", "solar", "solid", "song", "sound", "south", "space", "spark", "spice", "spring",
+        "square", "star", "steam", "steel", "stone", "storm", "straw", "stream", "sugar", "summer",
+        "summit", "sun", "sunny", "surf", "sweet", "swift", "swing", "table", "tall", "tango",
+        "tea", "teal", "terra", "thorn", "thunder", "tide", "tiger", "tile", "timber", "tiny",
+        "toast", "top", "tower", "town", "trail", "train", "travel", "tree", "tulip", "tune",
+        "twin", "union", "urban", "valley", "velvet", "view", "violet", "vista", "warm", "water",
+        "wave", "west", "wheat", "wheel", "white", "wide", "wild", "wind", "window", "wine",
+        "wing", "winter", "wood", "yard", "yarn", "yellow", "young", "zero", "zinc", "zone",
+        "zoom",
+    ];
+
+    const CONFIG: &str = ".chrono-harness/machine";
+    const HINT: &str = "set a public alias in ~/.chrono-harness/machine";
+
+    pub(crate) fn public_name(name: &str) -> Result<(), String> {
+        use std::sync::LazyLock;
+        static ADDRESS: LazyLock<regex::Regex> =
+            LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[._-][0-9]+){3}").unwrap());
+        if name.is_empty()
+            || name.len() > 100
+            || !name.as_bytes()[0].is_ascii_alphanumeric()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+            || ADDRESS.is_match(name)
+        {
+            return Err(format!("invalid machine name or network address; {HINT}"));
         }
+        Ok(())
+    }
+
+    fn hostname() -> Result<Vec<u8>, String> {
+        let mut bytes = [0u8; 256];
+        // gethostname fills at most the supplied buffer. Reject truncated hostnames.
+        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+            return Err(format!("cannot read hostname; {HINT}"));
+        }
+        let len = bytes
+            .iter()
+            .position(|b| *b == 0)
+            .ok_or_else(|| format!("hostname too long; {HINT}"))?;
+        Ok(bytes[..len].to_vec())
+    }
+
+    fn resolve(
+        home: &std::path::Path,
+        read_host: impl FnOnce() -> Result<Vec<u8>, String>,
+    ) -> Result<String, String> {
+        use std::io::Read;
+        match std::fs::File::open(home.join(CONFIG)) {
+            Ok(file) => {
+                let mut text = String::new();
+                // Read one byte past the maximum length including CRLF.
+                file.take(103)
+                    .read_to_string(&mut text)
+                    .map_err(|_| format!("cannot read machine configuration; {HINT}"))?;
+                let alias = text
+                    .strip_suffix("\r\n")
+                    .or_else(|| text.strip_suffix('\n'))
+                    .unwrap_or(&text);
+                public_name(alias)?;
+                return Ok(alias.to_owned());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot open machine configuration: {}; {HINT}",
+                    e.kind()
+                ));
+            }
+        }
+        let mut host = read_host()?;
+        if host.last() == Some(&b'.') {
+            host.pop();
+        }
+        if host.is_empty() {
+            return Err(format!("empty hostname; {HINT}"));
+        }
+        host.make_ascii_lowercase();
         let digest = Sha256::new()
-            .chain_update(b"chrono-instructions/github-event/machine/v1\0")
-            .chain_update(id)
+            .chain_update(b"chrono-instructions/github-event/hostname/v1\0")
+            .chain_update(host)
             .finalize();
-        let mut alias = String::with_capacity(66);
-        alias.push_str("m-");
-        for byte in digest {
-            write!(alias, "{byte:02x}").expect("writing to a String is infallible");
-        }
-        Ok(alias)
+        let bits = u64::from_be_bytes(digest[..8].try_into().unwrap());
+        Ok([55, 46, 37, 28]
+            .map(|shift| WORDS[((bits >> shift) & 511u64) as usize])
+            .join("-"))
     }
 
-    #[cfg(any(target_os = "linux", feature = "test-support"))]
-    fn linux_id(path: &std::path::Path) -> Result<[u8; 16], String> {
-        let input =
-            std::fs::read_to_string(path).map_err(|e| format!("reading machine-id: {e}"))?;
-        let hex = input.strip_suffix('\n').unwrap_or(&input);
-        let invalid = "machine-id must contain 32 hexadecimal digits";
-        if hex.len() != 32 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err(invalid.into());
-        }
-        Ok(u128::from_str_radix(hex, 16)
-            .map_err(|_| invalid)?
-            .to_be_bytes())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn local_id() -> Result<[u8; 16], String> {
-        linux_id(std::path::Path::new("/etc/machine-id"))
-    }
-
-    #[cfg(target_os = "macos")]
-    fn local_id() -> Result<[u8; 16], String> {
-        let mut id = [0; 16];
-        let timeout = libc::timespec {
-            tv_sec: 1,
-            tv_nsec: 0,
-        };
-        // gethostuuid writes one uuid_t (16 bytes) and reads the relative timeout.
-        if unsafe { libc::gethostuuid(id.as_mut_ptr(), &timeout) } != 0 {
-            return Err(format!("gethostuuid: {}", std::io::Error::last_os_error()));
-        }
-        Ok(id)
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    fn local_id() -> Result<[u8; 16], String> {
-        Err("system machine ID unavailable on this platform".into())
+    pub(super) fn local() -> Result<String, String> {
+        let home = std::env::home_dir()
+            .filter(|dir| dir.is_absolute())
+            .ok_or_else(|| format!("cannot locate home directory; {HINT}"))?;
+        resolve(&home, hostname)
     }
 
     #[cfg(feature = "test-support")]
-    pub fn format_with_linux_machine_file(
+    pub fn format_with_machine_source(
         input: &str,
-        path: &std::path::Path,
+        home: &std::path::Path,
+        read_host: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<String, String> {
         let input: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        super::format(&input.resolve(|| linux_id(path))?)
+        super::format(&input.resolve(|| resolve(home, read_host))?)
     }
 }
 
 #[cfg(all(not(verus_keep_ghost), feature = "test-support"))]
-pub use origin_machine::format_with_linux_machine_file;
+pub use origin_machine::{WORDS, format_with_machine_source};
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) use origin_machine::public_name;
 
 #[cfg(not(verus_keep_ghost))]
 impl ReportedEvent {
@@ -609,6 +695,7 @@ pub fn parse(body: &str) -> Result<ReportedEvent, String> {
 
 #[cfg(not(verus_keep_ghost))]
 pub fn format(event: &ReportedEvent) -> Result<String, String> {
+    public_name(&event.machine)?;
     format_frame(&event.fields, Some(&event.machine))
 }
 
@@ -641,6 +728,9 @@ pub(crate) fn format_frame(event: &AgentEvent, machine: Option<&str>) -> Result<
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn command(op: &str, input: impl Read) -> Result<String, String> {
+    if op == "machine" {
+        return origin_machine::local().map(|name| format!("{name}\n"));
+    }
     if op == "event-regex" {
         return Ok(PATTERN.into());
     }

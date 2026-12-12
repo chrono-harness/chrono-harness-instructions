@@ -79,12 +79,15 @@ gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions ev
 
 ### 查看普通事件的发起机器
 
-在 GitHub 的 Issue、PR、评论或评审底部查看 **machine**。直接在发起机上运行 `event-format` 时，输入 JSON 可省略 `machine`。工具读取 Linux 的 `/etc/machine-id` 或 macOS 的 `gethostuuid`。它依次对 ASCII 字节 `chrono-instructions/github-event/machine/v1`、一个零字节和 16 字节的机器标识计算 SHA-256。公开摘要与 `event-read` 的 JSON 均以该假名作为 `machine`，格式为 `m-` 加 64 个小写十六进制字符。同一系统标识在重启、改主机名、切换账号或新建会话后都产生同一个假名，读者可以用它关联不同仓库的事件。
+新会话开始时，Agent 在发起机运行 `chrono-instructions machine`，把输出的公开名称在首次回复中显示一次。发布本机普通事件时，给 `event-format` 的 JSON 省略 `machine`。两个命令共用同一个 Rust 解析器。预览成功只输出名称和一个换行，GitHub 摘要和 `event-read` 的 JSON 显示相同名称。
 
-系统标识不同的机器即使主机名相同，也会产生不同的假名。克隆镜像共用系统标识时会得到同一假名，需要区分时在输入 JSON 显式指定协作范围内唯一的公开别名，例如 `"machine": "build-a"`。系统标识不可用且未指定别名时，`event-format` 退出 1。代发或重送使用原事件的 `machine`，子 agent 在另一台机器上发起的新事件使用自己的值。普通事件由发送方自报，受保护动作使用上节的 v5 验签结果。
+要自定义，在用户主目录创建 `~/.chrono-harness/machine`，写一行公开别名，例如 `build-a`。可带一个 LF 或 CRLF。文件存在时优先使用，读取失败、内容无效或形似 IP 地址时退出 1，不回显原值。请勿写入真实主机名、域名或敏感数据。此值会公开，多个账户需要同名时使用相同配置。
 
-旧版 v6 写入工具省略 `machine` 时会公开系统短主机名。使用这些版本时显式填写公开别名。升级写入端后，可在本地用省略 `machine` 的输入核对输出是否匹配 `m-[0-9a-f]{64}`。读取端可以用 `chrono-instructions event-regex` 检查是否支持 `chrono-agent:v6`。
+只有文件缺失时才调用系统 `gethostname`。去掉末尾的一个点，把 ASCII 大写字母转成小写。计算 SHA-256，输入依次是 ASCII 的 `chrono-instructions/github-event/hostname/v1`、一个零字节和处理后的主机名字节。按高位优先顺序将前 36 位分为四个 9 位索引，从[固定词表](crates/instructions/src/github_event.rs)按下标 0 到 511 取词，用 `-` 连接。例如 `studio-a` 得到 `cozy-wood-barn-raven`。不查询网络，不输出原主机名、IP 或系统标识。读取失败或主机名为空时设置别名。
 
+相同主机名得到相同结果，重命名可能改变结果。设备同名或需要跨改名保持稳定时，为各设备设置固定别名。不同输入的摘要若独立均匀，空间 M = 512⁴ = 68,719,476,736，n 台至少一对重名的概率为 1 − ∏(1 − i/M)，i 从 0 到 n−1。1,000 台约 0.00073%，10,000 台约 0.073%。知道候选主机名的人可复算，普通事件仅供关联，受保护操作仍需 v5 验签。
+
+代发或重送保留原事件的 `machine`。另一台机器发起的新事件由当地工具取名。旧工具可能公开主机名，缺少 `machine` 命令时先升级再发布。历史记录按原值读取。
 每个会话使用固定的公开专用 session UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
 
 ~~~sh
