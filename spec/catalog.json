@@ -15,6 +15,16 @@
       "requires": []
     },
     {
+      "id": "instructions/dependency-upgrade",
+      "title": "按宿主授权和使用方风险处理依赖升级",
+      "behavior": "中英文宿主默认收到可单独选择或排除的 dependency.upgrade 规则。维护 Agent 优先处理安全更新，核对每项更新的来源、生态兼容范围和实际使用方，接手风险升级与验证失败。",
+      "acceptance": [
+        "只有宿主明确允许且全部更新兼容、受影响行为有验证、必需检查通过的固定候选可自动合并。Cargo 默认版本要求 0.20 不能据此自动接受 0.21。组合更新中有未知项时转给 Agent。",
+        "Agent 完成必要迁移并复验。上游故障按权限修复或报告，外部阻塞保留证据、影响和恢复条件。恢复后复验，合并后核实落地提交与适用验收。"
+      ],
+      "requires": ["instructions/generate-host-guide"]
+    },
+    {
       "id": "instructions/explain-root-causes",
       "title": "从触发条件解释用户观察到的结果",
       "behavior": "选择 evidence.failure 的中英文宿主从用户或调用方的预期和实际结果追查每个问题，用本次操作的原始证据解释触发条件如何产生顶层结果。",

@@ -16,6 +16,7 @@
         "communication.plain-language",
         "candidate.isolation",
         "reuse.search",
+        "dependency.upgrade",
         "registry.explicit",
         "evidence.failure",
         "recovery.bounded",

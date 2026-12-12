@@ -1879,6 +1879,28 @@ fn english_and_chinese_publications_select_the_same_root_rules() {
     assert_eq!(chinese, publish(&["publish-rules", "--locale", "zh-CN"]));
     let english = publish(&["publish-rules", "--locale", "en"]);
     assert_ne!(chinese["notice"], english["notice"]);
+    for feed in [&chinese, &english] {
+        let host = Host::new();
+        let load = || {
+            test_support::read_rules(&host.root, || Ok(serde_json::to_vec(feed).unwrap())).unwrap()
+        };
+        let all = load();
+        let selection = ".chrono-harness/rules.json";
+        host.write(
+            selection,
+            br#"{"mode":"only","include":["dependency.upgrade"]}"#,
+        );
+        let selected = load();
+        assert!(selected.contains("## dependency.upgrade\n"));
+        assert_eq!(selected.matches("## ").count(), 1);
+        host.write(
+            selection,
+            br#"{"mode":"all","exclude":["dependency.upgrade"]}"#,
+        );
+        let excluded = load();
+        assert_eq!(all.matches("## dependency.upgrade\n").count(), 1);
+        assert!(!excluded.contains("## dependency.upgrade\n"));
+    }
     let rows = |feed: &serde_json::Value| feed["rules"].as_array().unwrap().clone();
     let (zh, en) = (rows(&chinese), rows(&english));
     assert_eq!(zh.len(), en.len());
