@@ -1886,20 +1886,24 @@ fn english_and_chinese_publications_select_the_same_root_rules() {
         };
         let all = load();
         let selection = ".chrono-harness/rules.json";
-        host.write(
-            selection,
-            br#"{"mode":"only","include":["dependency.upgrade"]}"#,
-        );
-        let selected = load();
-        assert!(selected.contains("## dependency.upgrade\n"));
-        assert_eq!(selected.matches("## ").count(), 1);
-        host.write(
-            selection,
-            br#"{"mode":"all","exclude":["dependency.upgrade"]}"#,
-        );
-        let excluded = load();
-        assert_eq!(all.matches("## dependency.upgrade\n").count(), 1);
-        assert!(!excluded.contains("## dependency.upgrade\n"));
+        for id in [
+            "dependency.upgrade",
+            "goal.deliverable",
+            "registry.explicit",
+            "cost.measure",
+            "recovery.bounded",
+        ] {
+            let heading = format!("## {id}\n");
+            let only = serde_json::json!({"mode":"only","include":[id]});
+            host.write(selection, only.to_string().as_bytes());
+            let selected = load();
+            assert!(selected.contains(&heading));
+            assert_eq!(selected.matches("## ").count(), 1);
+            let except = serde_json::json!({"mode":"all","exclude":[id]});
+            host.write(selection, except.to_string().as_bytes());
+            assert_eq!(all.matches(&heading).count(), 1);
+            assert!(!load().contains(&heading));
+        }
     }
     let rows = |feed: &serde_json::Value| feed["rules"].as_array().unwrap().clone();
     let (zh, en) = (rows(&chinese), rows(&english));
