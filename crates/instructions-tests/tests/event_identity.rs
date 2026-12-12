@@ -213,12 +213,7 @@ fn signed_identity_survives_account_switches_and_rejects_forgery_and_relocation(
     let mut source = json!({"node_id":"IC_example1","html_url":"https://github.com/org/repo/issues/2#issuecomment-3",
         "user":{"id":410},"author_association":"MEMBER"});
     for (machine, account, association, session) in [
-        (
-            "build-a",
-            410,
-            "MEMBER",
-            "058ca5a5-1923-4ec4-8cf6-74a1694a510d",
-        ),
+        ("build-a", 410, "MEMBER", "run_native-712"),
         (
             "build-a",
             610,
