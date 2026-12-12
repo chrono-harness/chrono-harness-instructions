@@ -6,8 +6,8 @@ use vstd::prelude::*;
 
 verus! {
 pub fn release_version_line() -> (value: &'static str)
-    ensures value@ == "chrono-instructions 0.1.16\n"@,
-{ "chrono-instructions 0.1.16\n" }
+    ensures value@ == "chrono-instructions 0.1.17\n"@,
+{ "chrono-instructions 0.1.17\n" }
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1673,6 +1673,58 @@ fn live_rule_selection_follows_upstream_and_preserves_local_work() {
         fs::read_to_string(host.path().join("CLAUDE.md")).unwrap(),
         "Local additions."
     );
+}
+
+#[test]
+fn rule_trace_distinguishes_selection_projection_and_actual_use() {
+    use chrono_instructions::test_support::{sync_rules, trace_rules};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let guide = first.path().join("CLAUDE.md");
+    let selection = first.path().join(".chrono-harness/rules.json");
+    fs::create_dir(selection.parent().unwrap()).unwrap();
+    fs::write(&selection, r#"{"mode":"all","exclude":["ignored"]}"#).unwrap();
+    let addition = "Local reference to ignored.\n";
+    fs::write(&guide, addition).unwrap();
+    let feed = |text: &str| {
+        serde_json::to_vec(&json!({"schema":"chrono-agent-rules/v1","notice":"source",
+            "rules":[{"id":"same","text":text},{"id":"ignored","text":"other"}]}))
+        .unwrap()
+    };
+    let observe = |root: &std::path::Path, text: &str| -> Value {
+        serde_json::from_str(&trace_rules(root, || Ok(feed(text))).unwrap()).unwrap()
+    };
+    assert_eq!(observe(first.path(), "v1")["guide"]["state"], "missing");
+    sync_rules(first.path(), || Ok(feed("v1"))).unwrap();
+    let installed = fs::read(&guide).unwrap();
+    let v1 = observe(first.path(), "v1");
+    assert_eq!(v1["rules"][0]["id"], "same");
+    assert_eq!(v1["rules"][0]["selected"], true);
+    assert_eq!(v1["rules"][1]["selected"], false);
+    assert_eq!(
+        v1["source"]["sha256"],
+        format!("{:x}", Sha256::digest(feed("v1")))
+    );
+    assert_eq!(v1["guide"]["state"], "current");
+    assert_eq!(v1["guide"]["host_ranges"][0], json!([0, addition.len()]));
+    assert_eq!(
+        v1["guide"]["sha256"],
+        format!("{:x}", Sha256::digest(&installed))
+    );
+    assert_eq!(v1["use"], "unknown");
+    let v2 = observe(first.path(), "新版");
+    assert_ne!(v1["rules"][0]["sha256"], v2["rules"][0]["sha256"]);
+    assert_eq!(v2["guide"]["state"], "stale");
+    assert_eq!(v2["use"], "unknown");
+    assert_eq!(observe(second.path(), "v1")["rules"][1]["selected"], true);
+    fs::write(&selection, r#"{"mode":"off"}"#).unwrap();
+    let off: Value =
+        serde_json::from_str(&trace_rules(first.path(), || panic!("offline")).unwrap()).unwrap();
+    assert_eq!(off["source"], Value::Null);
+    assert_eq!(off["guide"]["state"], "stale");
+    assert_eq!(fs::read(&guide).unwrap(), installed);
 }
 
 #[test]
