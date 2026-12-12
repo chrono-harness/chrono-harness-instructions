@@ -249,6 +249,26 @@
       ]
     },
     {
+      "id": "dependency.upgrade",
+      "requires": [],
+      "variants": [
+        {
+          "locale": "zh-CN",
+          "source": {
+            "type": "inline",
+            "text": "处理依赖升级时，维护 Agent 优先处理影响实际使用方的安全修复。逐项核对来源、当前和目标版本、锁文件变化、生态兼容规则与调用方。例子是 Cargo 默认的 `0.20` 要求不接受 `0.21`。只有宿主明确允许、整组更新均已确认兼容、受影响行为有验证且固定候选通过必需检查，才可自动合并。\n\n有不兼容、证据不足或检查失败时，由维护 Agent 接手。核对发行说明和原始失败，检查工具链或工作流更新对运行环境和权限的影响，完成必要迁移并复验受影响行为。保留必需检查，不新增人工审批。上游问题按已有权限修复并提 PR，无法提交时在上游报告。外部阻塞时在本仓关联 Issue 记录证据、影响、责任方与恢复条件，条件满足后继续验证。合并后核对实际落地提交和适用验收，发现回归及时修复或按宿主流程回退。"
+          }
+        },
+        {
+          "locale": "en",
+          "source": {
+            "type": "inline",
+            "text": "When handling dependency upgrades, the maintaining agent prioritizes security fixes affecting actual consumers. For each update, check provenance, current and target versions, lockfile changes, ecosystem compatibility rules and callers. For example, Cargo’s default `0.20` requirement excludes `0.21`. Allow automatic merging only when the host explicitly permits it, every update in the group is known to be compatible, affected behavior is covered and the pinned candidate passes required checks.\n\nThe maintaining agent takes over on incompatibility, missing evidence or failed checks. Review release notes and original failures. Check how toolchain or workflow changes affect the runtime and permissions. Migrate consumers as needed and revalidate affected behavior. Keep required checks and avoid adding manual approval gates. Fix upstream issues and submit a PR within existing permissions, or report the issue upstream if submission is unavailable. For an external blocker, link a local issue recording evidence, impact, owner and conditions for resuming. Resume validation when those conditions hold. After merging, verify the landed commit and applicable acceptance results. Fix regressions promptly or follow the host’s rollback procedure."
+          }
+        }
+      ]
+    },
+    {
       "id": "reuse.shared-definition",
       "requires": [],
       "variants": [
@@ -2948,6 +2968,7 @@
           ],
           "atoms": [
             "reuse.search",
+            "dependency.upgrade",
             "registry.explicit",
             "evidence.failure",
             "recovery.bounded",
