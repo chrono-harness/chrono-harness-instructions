@@ -29,7 +29,7 @@ mod host {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::Deserialize;
     use serde_json::json;
-    use ssh_encoding::{Decode, Encode};
+    use ssh_encoding::{Decode, Decoder, Encode};
     use ssh_key::{Algorithm, HashAlg, PrivateKey, PublicKey, SshSig};
     use std::{collections::HashSet, error::Error, fs, path::Path};
 
@@ -202,9 +202,9 @@ mod host {
         let event = github_event::parse(&v4)?.fields;
         let key = trusted_key(policy, principal, machine)?;
         let bytes = STANDARD.decode(encoded)?;
-        let mut remaining = bytes.as_slice();
-        let signature = SshSig::decode(&mut remaining)?;
-        if !remaining.is_empty()
+        let mut decoder = Decoder::from_bytes(&bytes)?;
+        let signature = SshSig::decode(&mut decoder)?;
+        if !decoder.is_finished()
             || signature.version() != 1
             || !signature.reserved().is_empty()
             || signature.hash_alg() != HashAlg::Sha512
