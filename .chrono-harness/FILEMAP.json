@@ -4,6 +4,27 @@
   "status": "active",
   "files": [
     {
+      "path": ".chrono-harness/build_release.rs",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:instructions-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/instructions-tests/tests/rule_selection.rs",
+            "operation": "verify.instructions-rule-selection-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": ".chrono-harness/build-release.sh",
       "owner": "host",
       "surface": "product",
