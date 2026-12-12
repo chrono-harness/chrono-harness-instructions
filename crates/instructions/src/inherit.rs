@@ -241,8 +241,12 @@ pub(super) fn trace(
     download: impl FnOnce(&str) -> Result<Vec<u8>, String>,
 ) -> Result<String, String> {
     use serde_json::{Value, json};
-    use sha2::{Digest, Sha256};
-    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let digest = |bytes: &[u8]| {
+        super::transaction::sha256(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
     let (input, selection) = inputs(root)?;
     let mut source = Value::Null;
     let mut rules = Vec::new();

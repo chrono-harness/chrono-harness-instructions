@@ -1705,13 +1705,19 @@ fn rule_trace_distinguishes_selection_projection_and_actual_use() {
     assert_eq!(v1["rules"][1]["selected"], false);
     assert_eq!(
         v1["source"]["sha256"],
-        format!("{:x}", Sha256::digest(feed("v1")))
+        Sha256::digest(feed("v1"))
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     );
     assert_eq!(v1["guide"]["state"], "current");
     assert_eq!(v1["guide"]["host_ranges"][0], json!([0, addition.len()]));
     assert_eq!(
         v1["guide"]["sha256"],
-        format!("{:x}", Sha256::digest(&installed))
+        Sha256::digest(&installed)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     );
     assert_eq!(v1["use"], "unknown");
     let v2 = observe(first.path(), "新版");
