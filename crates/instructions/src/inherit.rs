@@ -240,6 +240,28 @@ pub(super) fn trace(
     root: &Path,
     download: impl FnOnce(&str) -> Result<Vec<u8>, String>,
 ) -> Result<String, String> {
+    trace_from(root, |_, filename| {
+        let url = format!("{CHANNEL}/{filename}");
+        let bytes = download(&url)?;
+        Ok((url, bytes))
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(super) fn trace_embedded(root: &Path) -> Result<String, String> {
+    trace_from(root, |locale, filename| {
+        Ok((
+            format!("embedded:{filename}"),
+            publish(locale)?.into_bytes(),
+        ))
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn trace_from(
+    root: &Path,
+    load: impl FnOnce(&str, &str) -> Result<(String, Vec<u8>), String>,
+) -> Result<String, String> {
     use serde_json::{Value, json};
     let digest = |bytes: &[u8]| {
         super::transaction::sha256(bytes)
@@ -253,8 +275,8 @@ pub(super) fn trace(
     let text = read_selected(
         &selection,
         || {
-            let (locale, url) = endpoint()?;
-            let bytes = download(&url)?;
+            let (locale, filename) = endpoint()?;
+            let (url, bytes) = load(locale, filename)?;
             source = json!({"url":url,"locale":locale,"sha256":digest(&bytes)});
             Ok(bytes)
         },
@@ -339,17 +361,17 @@ pub(super) fn sync(
 
 #[cfg(not(verus_keep_ghost))]
 pub(super) fn fetch() -> Result<Vec<u8>, String> {
-    download(&endpoint()?.1)
+    let (_, filename) = endpoint()?;
+    download(&format!("{CHANNEL}/{filename}"))
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn endpoint() -> Result<(&'static str, String), String> {
-    let (locale, filename) = match std::env::var("CHRONO_INSTRUCTIONS_LOCALE").as_deref() {
-        Ok("en") => ("en", "rules.en.json"),
-        Ok("zh-CN") | Err(std::env::VarError::NotPresent) => ("zh-CN", "rules.json"),
-        _ => return Err("CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into()),
-    };
-    Ok((locale, format!("{CHANNEL}/{filename}")))
+fn endpoint() -> Result<(&'static str, &'static str), String> {
+    match std::env::var("CHRONO_INSTRUCTIONS_LOCALE").as_deref() {
+        Ok("en") => Ok(("en", "rules.en.json")),
+        Ok("zh-CN") | Err(std::env::VarError::NotPresent) => Ok(("zh-CN", "rules.json")),
+        _ => Err("CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into()),
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
