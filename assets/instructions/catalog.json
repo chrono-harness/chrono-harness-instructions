@@ -544,6 +544,26 @@
       ]
     },
     {
+      "id": "method.development-languages",
+      "requires": [],
+      "variants": [
+        {
+          "locale": "zh-CN",
+          "source": {
+            "type": "inline",
+            "text": "默认只用 Rust 开发，用 Verus 对 Rust 代码进行形式化验证，脚本只用 `sh` 编写。测试、辅助工具和临时脚本也遵循这一约定。默认不使用 Python 等其他语言。"
+          }
+        },
+        {
+          "locale": "en",
+          "source": {
+            "type": "inline",
+            "text": "By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default."
+          }
+        }
+      ]
+    },
+    {
       "id": "method.host-tools",
       "requires": [],
       "variants": [
@@ -864,14 +884,14 @@
           "locale": "zh-CN",
           "source": {
             "type": "inline",
-            "text": "用实现语言写测试。每个独立单元的测试、断言、驱动和测试子进程，都使用该单元的实现语言；sh／bash 可以用 Python 测试。不得用内嵌脚本、解释器参数或薄包装隐藏另一种语言的测试逻辑。真实外部接口的测试数据单独成文件，并明确登记。混合语言宿主要逐单元登记语言配对，不能猜语言、目录或依赖。"
+            "text": "用实现语言写测试。每个独立单元的测试、断言、驱动和测试子进程，都使用该单元的实现语言。例如，用 Rust 测试 Rust 代码，用 `sh` 测试 `sh` 脚本。不得用内嵌脚本、解释器参数或薄包装隐藏另一种语言的测试逻辑。真实外部接口的测试数据单独成文件，并明确登记。混合语言宿主要逐单元登记语言配对，不能猜语言、目录或依赖。"
           }
         },
         {
           "locale": "en",
           "source": {
             "type": "inline",
-            "text": "Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses; sh/bash may use Python tests. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies."
+            "text": "Test in the implementation language. Each independent unit uses its implementation language for tests, assertions, drivers and test subprocesses. For example, test Rust code in Rust and `sh` scripts in `sh`. Do not hide foreign-language test logic in embedded scripts, interpreter arguments or thin wrappers. Keep genuine external-interface fixtures in separately registered files. Register pairs per unit in mixed-language hosts; do not infer languages, directories or dependencies."
           }
         }
       ]
@@ -3005,6 +3025,7 @@
             }
           ],
           "atoms": [
+            "method.development-languages",
             "method.host-tools",
             "method.entry",
             "judge.register",

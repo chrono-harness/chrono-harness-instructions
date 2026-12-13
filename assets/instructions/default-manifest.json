@@ -23,6 +23,7 @@
         "cost.measure",
         "owner.canonical",
         "core.small-projects",
+        "method.development-languages",
         "method.host-tools",
         "method.entry",
         "judge.register",

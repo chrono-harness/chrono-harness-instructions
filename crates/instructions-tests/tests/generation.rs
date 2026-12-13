@@ -2028,6 +2028,8 @@ fn english_and_chinese_publications_select_the_same_root_rules() {
         let selection = ".chrono-harness/rules.json";
         for id in [
             "dependency.upgrade",
+            "method.development-languages",
+            "test.same-language",
             "goal.deliverable",
             "registry.explicit",
             "cost.measure",

@@ -28,6 +28,16 @@
       "requires": ["instructions/generate-host-guide"]
     },
     {
+      "id": "instructions/development-languages",
+      "title": "默认用 Rust 开发、Verus 形式化验证和 sh 编写脚本",
+      "behavior": "中英文宿主默认接收 method.development-languages。开发者用 Rust 编写程序，用 Verus 对 Rust 代码进行形式化验证，脚本只用 sh。测试、辅助工具和临时脚本也遵守这些默认约定。",
+      "acceptance": [
+        "未指定其他语言时，默认指南不再允许用 Python 等其他语言开发，也不再为 shell 脚本的测试单列 Python 例外。",
+        "宿主能单独选用或排除 method.development-languages，独立选择 test.same-language。"
+      ],
+      "requires": ["instructions/generate-host-guide"]
+    },
+    {
       "id": "instructions/explain-root-causes",
       "title": "从触发条件解释用户观察到的结果",
       "behavior": "选择 evidence.failure 的中英文宿主从用户或调用方的预期和实际结果追查每个问题，用本次操作的原始证据解释触发条件如何产生顶层结果。",
