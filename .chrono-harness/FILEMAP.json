@@ -1906,6 +1906,11 @@
     },
     {
       "kind": "runtime-input",
+      "from": "environment:RUNNER_TEMP",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
       "from": "environment:GH_TOKEN",
       "to": "operation:prepare.check.ci"
     },
