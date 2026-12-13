@@ -38,6 +38,16 @@
       "requires": ["instructions/generate-host-guide"]
     },
     {
+      "id": "instructions/plain-language",
+      "title": "让人听懂解释，也能自己判断",
+      "behavior": "中英文默认指南的 communication.plain-language 要求 Agent 在日常对话、进度更新和交付说明中先直接回答。借鉴费曼讲清事实和依据，借鉴尼采审视影响选择的价值判断。",
+      "acceptance": [
+        "问“改好了吗”时先说结果。对方没听懂时，换用熟悉的例子或说法，解释必要术语，区分已知和未知。",
+        "讨论“检查越多越好”时，说明这个标准奖励什么、谁从中受益、谁承担代价。由 Agent 解释取舍，简单问题无需套用一串反问。"
+      ],
+      "requires": ["instructions/generate-host-guide"]
+    },
+    {
       "id": "instructions/explain-root-causes",
       "title": "从触发条件解释用户观察到的结果",
       "behavior": "选择 evidence.failure 的中英文宿主从用户或调用方的预期和实际结果追查每个问题，用本次操作的原始证据解释触发条件如何产生顶层结果。",
