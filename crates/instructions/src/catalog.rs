@@ -192,7 +192,7 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
     },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    broadcast use vstd::set::group_set_axioms;
+    broadcast use vstd::set::group_set_lemmas;
     broadcast use vstd::seq::group_seq_axioms;
     broadcast use vstd::seq_lib::group_seq_properties;
     let mut root = 0;
@@ -459,7 +459,7 @@ pub(crate) fn place_section<'a>(
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::seq::group_seq_axioms;
     broadcast use vstd::seq_lib::group_seq_properties;
-    broadcast use vstd::set::group_set_axioms;
+    broadcast use vstd::set::group_set_lemmas;
     let ghost initial = available@;
     let ghost previous = ordered@;
     let mut i = 0;

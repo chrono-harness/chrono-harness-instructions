@@ -253,7 +253,7 @@ fn layout_emits_exact_bodies_in_order<'a>(
         vstd::laws_cmp::obeys_cmp::<&String>(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    broadcast use vstd::set::group_set_axioms;
+    broadcast use vstd::set::group_set_lemmas;
     broadcast use vstd::seq::group_seq_axioms;
     broadcast use vstd::seq_lib::group_seq_properties;
     use policy::catalog::{Body, place_section};

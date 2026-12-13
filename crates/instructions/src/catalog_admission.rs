@@ -162,7 +162,7 @@ pub fn variant<K: Ord>(locales: &BTreeSet<K>, variants: &mut BTreeSet<K>, locale
             Ok(()) => locales@.contains(locale) && !old(variants)@.contains(locale),
         },
 {
-    broadcast use vstd::std_specs::btree::axiom_set_contains_deref_key;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     if !locales.contains(&locale) { return Err(VariantError::Unregistered); }
     if !variants.insert(locale) { return Err(VariantError::Duplicate); }
     Ok(())
