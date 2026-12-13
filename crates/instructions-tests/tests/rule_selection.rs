@@ -161,24 +161,25 @@ fn dependency_cycle_wins_before_seen_and_missing() {
 fn successful_walk_has_each_root_and_only_its_prerequisites<'a>(
     input: &std::collections::BTreeMap<&'a String, &'a policy::catalog::Atom>,
     roots: &[&'a String],
-    allowed: Set<&'a String>,
+    allowed: Set<Seq<char>>,
 )
     requires vstd::laws_cmp::obeys_cmp::<&String>(),
-        forall|key: &String| input@.contains_key(key) ==> &(#[trigger] input@[key]).id == key,
-        policy::catalog::closed(input@, allowed), roots@.to_set().subset_of(allowed),
+        vstd::std_specs::btree::btree_map_inv(input),
+        forall|key: Seq<char>| input.deep_view().contains_key(key) ==> (#[trigger] input.deep_view()[key]).id@ == key,
+        policy::catalog::closed(input.deep_view(), allowed), roots.deep_view().to_set().subset_of(allowed),
 {
     if let Ok(order) = policy::catalog::walk(input, roots) {
         proof {
-            let ids = order@.map(|_i, atom: &policy::catalog::Atom| &atom.id);
+            let ids = order@.map(|_i, atom: &policy::catalog::Atom| atom.id@);
             assert(ids.no_duplicates());
-            assert(roots@.to_set().subset_of(ids.to_set()));
+            assert(roots.deep_view().to_set().subset_of(ids.to_set()));
             assert(ids.to_set().subset_of(allowed));
             assert forall|i: int, j: int| 0 <= i < order@.len()
                 && 0 <= j < order@[i].requires@.len() implies
-                ids.take(i).to_set().contains(#[trigger] &order@[i].requires@[j]) by {
-                assert(policy::catalog::has_dependencies(input@, ids.take(i).to_set(), ids[i]));
+                ids.take(i).to_set().contains(#[trigger] order@[i].requires@[j]@) by {
+                assert(policy::catalog::has_dependencies(input.deep_view(), ids.take(i).to_set(), ids[i]));
                 // The graph is indexed by the ID of its actual atom.
-                assert(input@.contains_key(ids[i]));
+                assert(input.deep_view().contains_key(ids[i]));
             }
         }
     }
@@ -249,38 +250,49 @@ fn layout_emits_exact_bodies_in_order<'a>(
     first: &'a String, second: &'a String, first_text: &'a str, second_text: &'a str,
     ids: &'a [String],
 )
-    requires first != second, ids@.len() == 2, &ids@[0] == second, &ids@[1] == first,
+    requires first@ != second@, ids@.len() == 2, ids@[0]@ == second@, ids@[1]@ == first@,
         vstd::laws_cmp::obeys_cmp::<&String>(),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    broadcast use vstd::set::group_set_axioms;
+    broadcast use vstd::set::group_set_lemmas;
     broadcast use vstd::seq::group_seq_axioms;
     broadcast use vstd::seq_lib::group_seq_properties;
     use policy::catalog::{Body, place_section};
+    proof { policy::catalog::string_key_equality(); }
     let mut available = std::collections::BTreeMap::new();
+    proof {
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(available);
+        assert(available.deep_view().dom() =~= Set::<Seq<char>>::empty());
+    }
     let first_body = Body { id: first, text: first_text };
     let second_body = Body { id: second, text: second_text };
     available.insert(first, first_body);
     available.insert(second, second_body);
-    let ghost full = available@;
+    let ghost full = available.deep_view();
     let mut ordered = Vec::new();
     let result = place_section(&mut available, &mut ordered, ids);
     assert(result is Ok);
     proof {
-        assert(ids@.map(|_i, id: String| &id) =~= seq![second, first]);
-        assert(full.dom() =~= set![first, second]);
-        assert(available@.dom() =~= Set::<&String>::empty());
+        assert(ids@.map(|_i, id: String| id@) =~= seq![second@, first@]);
+        assert(full.dom() =~= set![first@, second@]);
+        assert(available.deep_view().dom() =~= Set::<Seq<char>>::empty());
     }
     assert(ordered@ == seq![second_body, first_body]);
 }
 
 #[cfg(verus_keep_ghost)]
 fn layout_stops_at_the_first_missing_placement<'a>(ids: &'a [String], body: policy::catalog::Body<'a>)
-    requires ids@.len() >= 2, &ids@[0] == body.id, &ids@[1] != body.id,
+    requires ids@.len() >= 2, ids@[0]@ == body.id@, ids@[1]@ != body.id@,
         vstd::laws_cmp::obeys_cmp::<&String>(),
 {
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     use policy::catalog::place_section;
+    proof { policy::catalog::string_key_equality(); }
     let mut available = std::collections::BTreeMap::new();
+    proof {
+        vstd::std_specs::btree::lemma_btree_map_deepview_dom(available);
+        assert(available.deep_view().dom() =~= Set::<Seq<char>>::empty());
+    }
     available.insert(body.id, body);
     let mut ordered = Vec::new();
     let result = place_section(&mut available, &mut ordered, ids);
@@ -314,8 +326,19 @@ fn release_accepts_the_expected_observations_only() {
 }
 
 
+#[cfg(verus_keep_ghost)]
+broadcast proof fn byte_membership(keys: Set<u8>, key: u8)
+    ensures #[trigger] policy::catalog_admission::contains_key(keys, key) == keys.contains(key),
+{
+    if keys.contains(key) {
+        use vstd::std_specs::cmp::OrdSpec;
+        assert(key.cmp_spec(&key) is Equal);
+    }
+}
+
 /// The role that first claimed a name can never be displaced by the next role.
 fn registered_role_collision() {
+    broadcast use byte_membership;
     use policy::catalog_admission::{claim_path, PathRole};
     let mut names = std::collections::BTreeSet::<u8>::new();
     let first = claim_path(&mut names, 1, PathRole::Control);
@@ -414,6 +437,7 @@ fn host_guide_edits_only_the_declared_standalone_lines() {
 
 #[cfg_attr(not(verus_keep_ghost), test)]
 fn catalog_admission_preserves_unique_names_and_first_errors() {
+    broadcast use byte_membership;
     use policy::catalog_admission::*;
     use std::collections::{BTreeMap, BTreeSet};
     let mut ids = BTreeSet::new();

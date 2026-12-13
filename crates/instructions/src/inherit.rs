@@ -11,7 +11,7 @@ pub const SPACE: u8 = 32;
 
 /// Append one published rule with its untouched body, writing the notice on the first row.
 pub fn append_rule(result: &mut Vec<u8>, notice: &[u8], id: &[u8], text: &[u8])
-    ensures result@ ==
+    ensures final(result)@ ==
         (if old(result)@.len() == 0 { notice@ + seq![LF] } else { old(result)@ })
         + seq![LF, HASH, HASH, SPACE] + id@ + seq![LF, LF] + text@ + seq![LF],
 {

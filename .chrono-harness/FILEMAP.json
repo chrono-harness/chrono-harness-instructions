@@ -1651,7 +1651,11 @@
           "kind": "test-execution",
           "to": "test:instructions-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
     }
   ],
   "project_edges": [
@@ -1898,6 +1902,11 @@
     {
       "kind": "runtime-input",
       "from": "environment:GITHUB_JOB",
+      "to": "operation:prepare.check.ci"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "environment:RUNNER_TEMP",
       "to": "operation:prepare.check.ci"
     },
     {

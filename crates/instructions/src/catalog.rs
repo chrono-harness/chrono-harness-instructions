@@ -5,7 +5,32 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::utf8::encode_utf8;
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
+
 verus! {
+
+// Indexes compare their keys by text. The selected values preserve the entire original atom or body.
+#[cfg(verus_keep_ghost)]
+impl DeepView for Atom {
+    type V = Atom;
+    open spec fn deep_view(&self) -> Atom { *self }
+}
+
+#[cfg(verus_keep_ghost)]
+impl<'a> DeepView for Body<'a> {
+    type V = Body<'a>;
+    open spec fn deep_view(&self) -> Body<'a> { *self }
+}
+
+pub(crate) proof fn string_key_equality()
+    requires vstd::laws_cmp::obeys_cmp::<&String>(),
+    ensures vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+{
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
+    reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+}
+
 pub(crate) fn catalog_schema(version: u32) -> (accepted: bool)
     ensures accepted == (version == 1),
 {
@@ -144,14 +169,14 @@ proof fn nonnegative_remaining(stack: Seq<Frame>)
     }
 }
 
-pub(crate) open spec fn has_dependencies(atoms: Map<&String, &Atom>, included: Set<&String>, id: &String) -> bool {
+pub(crate) open spec fn has_dependencies(atoms: Map<Seq<char>, Atom>, included: Set<Seq<char>>, id: Seq<char>) -> bool {
     atoms.contains_key(id)
         && forall|position: int| 0 <= position < atoms[id].requires@.len() ==>
-            included.contains(#[trigger] (&atoms[id].requires@[position]))
+            included.contains(#[trigger] atoms[id].requires@[position]@)
 }
 
-pub(crate) open spec fn closed(atoms: Map<&String, &Atom>, included: Set<&String>) -> bool {
-    forall|id: &String| included.contains(id) ==> #[trigger] has_dependencies(atoms, included, id)
+pub(crate) open spec fn closed(atoms: Map<Seq<char>, Atom>, included: Set<Seq<char>>) -> bool {
+    forall|id: Seq<char>| included.contains(id) ==> #[trigger] has_dependencies(atoms, included, id)
 }
 
 fn error_path<'a>(stack: &[Frame<'a>]) -> (path: Vec<&'a String>)
@@ -173,28 +198,29 @@ fn error_path<'a>(stack: &[Frame<'a>]) -> (path: Vec<&'a String>)
 /// Depth-first postorder in root and requirement order. The active path lives on the heap.
 pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a String])
     -> (result: Result<Vec<&'a Atom>, WalkError<'a>>)
-    requires vstd::laws_cmp::obeys_cmp::<&String>(),
-        forall|id: &String| atoms@.contains_key(id) ==> &(#[trigger] atoms@[id]).id == id,
+    requires vstd::laws_cmp::obeys_cmp::<&String>(), btree_map_inv(atoms),
+        forall|id: Seq<char>| atoms.deep_view().contains_key(id) ==> (#[trigger] atoms.deep_view()[id]).id@ == id,
     ensures match result {
         Ok(order) => {
-            let ids = order@.map(|_i, atom: &Atom| &atom.id);
+            let ids = order@.map(|_i, atom: &Atom| atom.id@);
             &&& ids.no_duplicates()
-            &&& roots@.to_set().subset_of(ids.to_set())
+            &&& roots.deep_view().to_set().subset_of(ids.to_set())
             &&& forall|i: int| 0 <= i < order@.len() ==> {
-                &&& atoms@.contains_pair(ids[i], #[trigger] order@[i])
-                &&& has_dependencies(atoms@, ids.take(i).to_set(), ids[i])
+                &&& atoms.deep_view().contains_pair(ids[i], *(#[trigger] order@[i]))
+                &&& has_dependencies(atoms.deep_view(), ids.take(i).to_set(), ids[i])
             }
-            &&& forall|candidate: Set<&String>| roots@.to_set().subset_of(candidate)
-                && #[trigger] closed(atoms@, candidate) ==> ids.to_set().subset_of(candidate)
+            &&& forall|candidate: Set<Seq<char>>| roots.deep_view().to_set().subset_of(candidate)
+                && #[trigger] closed(atoms.deep_view(), candidate) ==> ids.to_set().subset_of(candidate)
         },
-        Err(WalkError::Cycle(id, path)) => path@.contains(id),
-        Err(WalkError::Missing(id, path)) => !atoms@.contains_key(id) && !path@.contains(id),
+        Err(WalkError::Cycle(id, path)) => path.deep_view().contains(id@),
+        Err(WalkError::Missing(id, path)) => !atoms.deep_view().contains_key(id@) && !path.deep_view().contains(id@),
     },
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
-    broadcast use vstd::set::group_set_axioms;
+    broadcast use vstd::set::group_set_lemmas;
     broadcast use vstd::seq::group_seq_axioms;
     broadcast use vstd::seq_lib::group_seq_properties;
+    proof { string_key_equality(); }
     let mut root = 0;
     let mut stack: Vec<Frame> = Vec::new();
     let mut active: BTreeSet<&String> = BTreeSet::new();
@@ -202,50 +228,50 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
     let mut order: Vec<&Atom> = Vec::new();
     while root < roots.len() || !stack.is_empty()
         invariant
-            vstd::laws_cmp::obeys_cmp::<&String>(),
+            vstd::laws_cmp::obeys_cmp::<&String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+            btree_map_inv(atoms), btree_set_inv(&active), btree_set_inv(&seen),
             root <= roots@.len(),
             0 <= remaining(stack@),
-            atoms@.dom().finite(),
-            forall|id: &String| atoms@.contains_key(id) ==> &(#[trigger] atoms@[id]).id == id,
-            seen@.subset_of(atoms@.dom()),
-            active@.subset_of(seen@),
-            active@ == stack@.map(|_i, frame: Frame| frame.id).to_set(),
-            stack@.map(|_i, frame: Frame| frame.id).no_duplicates(),
+            forall|id: Seq<char>| atoms.deep_view().contains_key(id) ==> (#[trigger] atoms.deep_view()[id]).id@ == id,
+            seen.deep_view().subset_of(atoms.deep_view().dom()),
+            active.deep_view().subset_of(seen.deep_view()),
+            active.deep_view() == stack@.map(|_i, frame: Frame| frame.id@).to_set(),
+            stack@.map(|_i, frame: Frame| frame.id@).no_duplicates(),
             forall|i: int| 0 <= i < stack@.len() ==> {
                 let frame = #[trigger] stack@[i];
-                &&& atoms@.contains_pair(frame.id, frame.atom)
+                &&& atoms.deep_view().contains_pair(frame.id@, *frame.atom)
                 &&& frame.next <= frame.atom.requires@.len()
                 &&& forall|j: int| 0 <= j < frame.next ==> {
-                    let required = #[trigger] &frame.atom.requires@[j];
+                    let required = (#[trigger] frame.atom.requires@[j])@;
                     if j + 1 == frame.next && i + 1 < stack@.len() {
-                        required == stack@[i + 1].id
+                        required == stack@[i + 1].id@
                     } else {
-                        seen@.difference(active@).contains(required)
+                        seen.deep_view().difference(active.deep_view()).contains(required)
                     }
                 }
                 &&& (i + 1 < stack@.len() ==> frame.next > 0)
             },
-            roots@.take(root as int).to_set().subset_of(seen@),
+            roots.deep_view().take(root as int).to_set().subset_of(seen.deep_view()),
             ({
-                let ids = order@.map(|_i, atom: &Atom| &atom.id);
+                let ids = order@.map(|_i, atom: &Atom| atom.id@);
                 &&& ids.no_duplicates()
-                &&& ids.to_set() == seen@.difference(active@)
+                &&& ids.to_set() == seen.deep_view().difference(active.deep_view())
                 &&& forall|i: int| 0 <= i < order@.len() ==> {
-                    &&& atoms@.contains_pair(ids[i], #[trigger] order@[i])
-                    &&& has_dependencies(atoms@, ids.take(i).to_set(), ids[i])
+                    &&& atoms.deep_view().contains_pair(ids[i], *(#[trigger] order@[i]))
+                    &&& has_dependencies(atoms.deep_view(), ids.take(i).to_set(), ids[i])
                 }
             }),
-            forall|candidate: Set<&String>| roots@.to_set().subset_of(candidate)
-                && #[trigger] closed(atoms@, candidate) ==> seen@.subset_of(candidate),
-        decreases atoms@.dom().difference(seen@).len(),
+            forall|candidate: Set<Seq<char>>| roots.deep_view().to_set().subset_of(candidate)
+                && #[trigger] closed(atoms.deep_view(), candidate) ==> seen.deep_view().subset_of(candidate),
+        decreases atoms.deep_view().dom().difference(seen.deep_view()).len(),
             roots@.len() as int - root + remaining(stack@),
     {
         let ghost old_stack = stack@;
-        let ghost old_seen = seen@;
-        let ghost old_active = active@;
+        let ghost old_seen = seen.deep_view();
+        let ghost old_active = active.deep_view();
         let ghost old_order = order@;
         let ghost old_root = root;
-        let ghost old_frames = old_stack.map(|_i, entry: Frame| entry.id);
+        let ghost old_frames = old_stack.map(|_i, entry: Frame| entry.id@);
         let ghost parent = if old_stack.len() == 0 { None } else { Some(old_stack.last()) };
         let id;
         if stack.is_empty() {
@@ -260,11 +286,11 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
                 order.push(frame.atom);
                 proof {
                     assert(stack@ =~= old_stack.drop_last());
-                    let previous = old_order.map(|_i, atom: &Atom| &atom.id);
-                    let ids = order@.map(|_i, atom: &Atom| &atom.id);
-                    assert(ids =~= previous.push(frame.id));
-                    let frames = stack@.map(|_i, entry: Frame| entry.id);
-                    assert(old_frames =~= frames.push(frame.id));
+                    let previous = old_order.map(|_i, atom: &Atom| atom.id@);
+                    let ids = order@.map(|_i, atom: &Atom| atom.id@);
+                    assert(ids =~= previous.push(frame.id@));
+                    let frames = stack@.map(|_i, entry: Frame| entry.id@);
+                    assert(old_frames =~= frames.push(frame.id@));
                     assert(frames =~= old_frames.drop_last());
                     assert(frames.no_duplicates()) by {
                         assert forall|i: int, j: int| 0 <= i < j < frames.len()
@@ -272,24 +298,24 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
                             assert(old_frames[i] == frames[i] && old_frames[j] == frames[j]);
                         }
                     }
-                    assert(active@ == old_active.remove(frame.id));
-                    assert forall|i: int| 0 <= i < frames.len() implies frames[i] != frame.id by {
-                        assert(old_stack.map(|_i, entry: Frame| entry.id)[i] == frames[i]);
-                        assert(old_stack.map(|_i, entry: Frame| entry.id).last() == frame.id);
+                    assert(active.deep_view() == old_active.remove(frame.id@));
+                    assert forall|i: int| 0 <= i < frames.len() implies frames[i] != frame.id@ by {
+                        assert(old_stack.map(|_i, entry: Frame| entry.id@)[i] == frames[i]);
+                        assert(old_stack.map(|_i, entry: Frame| entry.id@).last() == frame.id@);
                     }
-                    assert(!frames.contains(frame.id));
-                    frames.lemma_push_to_set_commute(frame.id);
-                    previous.lemma_push_to_set_commute(frame.id);
-                    assert(active@ =~= frames.to_set());
-                    assert(old_active.contains(frame.id));
-                    assert(seen@.contains(frame.id));
+                    assert(!frames.contains(frame.id@));
+                    frames.lemma_push_to_set_commute(frame.id@);
+                    previous.lemma_push_to_set_commute(frame.id@);
+                    assert(active.deep_view() =~= frames.to_set());
+                    assert(old_active.contains(frame.id@));
+                    assert(seen.deep_view().contains(frame.id@));
                     assert(previous.to_set() == old_seen.difference(old_active));
-                    assert(!previous.to_set().contains(frame.id));
+                    assert(!previous.to_set().contains(frame.id@));
                     assert(ids.no_duplicates());
-                    assert(ids.to_set() =~= seen@.difference(active@)) by {
-                        assert forall|key: &String| ids.to_set().contains(key)
-                            <==> seen@.difference(active@).contains(key) by {
-                            assert(ids.to_set().contains(key) == (previous.to_set().contains(key) || key == frame.id));
+                    assert(ids.to_set() =~= seen.deep_view().difference(active.deep_view())) by {
+                        assert forall|key: Seq<char>| ids.to_set().contains(key)
+                            <==> seen.deep_view().difference(active.deep_view()).contains(key) by {
+                            assert(ids.to_set().contains(key) == (previous.to_set().contains(key) || key == frame.id@));
                         }
                     }
                     assert(remaining(old_stack) == remaining(stack@) + 1);
@@ -299,14 +325,14 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
                     }
                     nonnegative_remaining(stack@);
                     assert forall|i: int| 0 <= i < order@.len() implies
-                        atoms@.contains_pair(ids[i], #[trigger] order@[i])
-                            && has_dependencies(atoms@, ids.take(i).to_set(), ids[i]) by {
+                        atoms.deep_view().contains_pair(ids[i], *(#[trigger] order@[i]))
+                            && has_dependencies(atoms.deep_view(), ids.take(i).to_set(), ids[i]) by {
                         if i < old_order.len() {
                             assert(ids.take(i) =~= previous.take(i));
                         } else {
                             assert(ids.take(i) =~= previous);
                             assert forall|j: int| 0 <= j < frame.atom.requires@.len() implies
-                                previous.to_set().contains(#[trigger] (&frame.atom.requires@[j])) by {
+                                previous.to_set().contains(#[trigger] frame.atom.requires@[j]@) by {
                                 // Completed children precede their caller.
                             }
                         }
@@ -324,7 +350,7 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
         }
         let ghost advanced = stack@;
         proof {
-            assert(advanced.map(|_i, frame: Frame| frame.id) =~= old_frames);
+            assert(advanced.map(|_i, frame: Frame| frame.id@) =~= old_frames);
             assert forall|i: int| 0 <= i < advanced.len() implies
                 #[trigger] advanced[i].next <= advanced[i].atom.requires@.len() by {
                 if i + 1 < advanced.len() { assert(advanced[i] == old_stack[i]); }
@@ -334,55 +360,58 @@ pub(crate) fn walk<'a>(atoms: &BTreeMap<&'a String, &'a Atom>, roots: &[&'a Stri
         let in_path = active.contains(&id);
         let visited = seen.contains(&id);
         let entry = atoms.get(&id);
-        assert(in_path == active@.contains(id));
-        assert(visited == seen@.contains(id));
-        assert(entry.is_some() == atoms@.contains_key(id));
+        assert(in_path == active.deep_view().contains(id@));
+        assert(visited == seen.deep_view().contains(id@));
+        assert(entry.is_some() == atoms.deep_view().contains_key(id@));
         match dependency(in_path, visited, entry) {
             Dependency::Cycle => {
                 let path = error_path(&stack);
-                assert(path@ =~= old_frames);
-                assert(path@.to_set().contains(id));
+                assert(path.deep_view() =~= old_frames);
+                assert(path.deep_view().to_set().contains(id@));
                 return Err(WalkError::Cycle(id, path));
             },
             Dependency::Visited => {},
             Dependency::Missing => return Err(WalkError::Missing(id, error_path(&stack))),
             Dependency::Open(atom) => {
                 proof {
-                    assert(atoms@.contains_pair(id, *atom));
-                    atoms@.dom().lemma_set_insert_diff_decreases(seen@, id);
+                    assert(atoms.deep_view().contains_pair(id@, **atom));
+                    atoms.deep_view().dom().lemma_set_insert_diff_decreases(seen.deep_view(), id@);
                 }
                 active.insert(id);
                 seen.insert(id);
                 stack.push(Frame { id, atom: *atom, next: 0 });
                 proof {
-                    let frames = stack@.map(|_i, entry: Frame| entry.id);
-                    assert(frames =~= old_frames.push(id));
-                    old_frames.lemma_push_to_set_commute(id);
-                    assert(!old_frames.contains(id));
+                    let frames = stack@.map(|_i, entry: Frame| entry.id@);
+                    assert(frames =~= old_frames.push(id@));
+                    old_frames.lemma_push_to_set_commute(id@);
+                    assert(!old_frames.contains(id@));
                     assert(frames.no_duplicates());
                     assert(stack@.drop_last() =~= advanced);
                     assert(remaining(stack@) == remaining(advanced) + atom.requires@.len() + 1);
-                    assert forall|candidate: Set<&String>| roots@.to_set().subset_of(candidate)
-                        && #[trigger] closed(atoms@, candidate) implies seen@.subset_of(candidate) by {
+                    assert forall|candidate: Set<Seq<char>>| roots.deep_view().to_set().subset_of(candidate)
+                        && #[trigger] closed(atoms.deep_view(), candidate) implies seen.deep_view().subset_of(candidate) by {
                         assert(old_seen.subset_of(candidate));
                         if let Some(frame) = parent {
-                            assert(old_frames.last() == frame.id);
-                            assert(old_frames.contains(frame.id));
-                            assert(old_active.contains(frame.id));
-                            assert(old_seen.contains(frame.id));
-                            assert(has_dependencies(atoms@, candidate, frame.id));
-                            assert(candidate.contains(&frame.atom.requires@[frame.next as int]));
+                            assert(old_frames.last() == frame.id@);
+                            assert(old_frames.contains(frame.id@));
+                            assert(old_active.contains(frame.id@));
+                            assert(old_seen.contains(frame.id@));
+                            assert(has_dependencies(atoms.deep_view(), candidate, frame.id@));
+                            assert(candidate.contains(frame.atom.requires@[frame.next as int]@));
                         } else {
-                            assert(roots@[old_root as int] == id);
+                            assert(roots.deep_view()[old_root as int] == id@);
+                            assert(roots.deep_view().to_set().contains(id@));
                         }
+                        assert(candidate.contains(id@));
+                        assert(seen.deep_view() == old_seen.insert(id@));
                     }
                 }
             }
         }
     }
     proof {
-        assert(roots@.take(root as int) =~= roots@);
-        assert(active@ =~= Set::<&String>::empty());
+        assert(roots.deep_view().take(root as int) =~= roots.deep_view());
+        assert(active.deep_view() =~= Set::<Seq<char>>::empty());
     }
     Ok(order)
 }
@@ -423,7 +452,7 @@ pub(crate) struct Body<'a> {
 
 /// Preserve each selected body exactly. A zero-length variant contributes no body.
 pub(crate) fn record_body<'a>(bodies: &mut Vec<Body<'a>>, body: Body<'a>)
-    ensures bodies@ == if body.text@.len() == 0 { old(bodies)@ } else { old(bodies)@.push(body) },
+    ensures final(bodies)@ == if body.text@.len() == 0 { old(bodies)@ } else { old(bodies)@.push(body) },
 {
     if !body.text.is_empty() {
         bodies.push(body);
@@ -436,66 +465,68 @@ pub(crate) fn place_section<'a>(
     ordered: &mut Vec<Body<'a>>,
     ids: &'a [String],
 ) -> (out: Result<(), &'a String>)
-    requires vstd::laws_cmp::obeys_cmp::<&String>(),
-    ensures
-        ordered@.take(old(ordered)@.len() as int) == old(ordered)@,
+    requires vstd::laws_cmp::obeys_cmp::<&String>(), btree_map_inv(old(available)),
+    ensures btree_map_inv(final(available)),
+        final(ordered)@.take(old(ordered)@.len() as int) == old(ordered)@,
         ({
-            let count = ordered@.len() - old(ordered)@.len();
-            let resolved = ids@.take(count).map(|_i, id: String| &id).to_set();
+            let count = final(ordered)@.len() - old(ordered)@.len();
+            let resolved = ids@.take(count).map(|_i, id: String| id@).to_set();
             &&& 0 <= count <= ids@.len()
             &&& forall|i: int| 0 <= i < count ==> {
-                let key = #[trigger] &ids@[i];
-                old(available)@.contains_key(key)
-                    && ordered@[old(ordered)@.len() + i] == old(available)@[key]
+                let key = (#[trigger] ids@[i])@;
+                old(available).deep_view().contains_key(key)
+                    && final(ordered)@[old(ordered)@.len() + i] == old(available).deep_view()[key]
             }
-            &&& available@ == old(available)@.remove_keys(resolved)
+            &&& final(available).deep_view() == old(available).deep_view().remove_keys(resolved)
             &&& match out {
                 Ok(()) => count == ids@.len(),
                 Err(id) => count < ids@.len() && id == &ids@[count]
-                    && !available@.contains_key(id),
+                    && !final(available).deep_view().contains_key(id@),
             }
         }),
 {
     broadcast use vstd::std_specs::btree::group_btree_axioms;
     broadcast use vstd::seq::group_seq_axioms;
     broadcast use vstd::seq_lib::group_seq_properties;
-    broadcast use vstd::set::group_set_axioms;
-    let ghost initial = available@;
+    broadcast use vstd::set::group_set_lemmas;
+    proof { string_key_equality(); }
+    let ghost initial = available.deep_view();
     let ghost previous = ordered@;
     let mut i = 0;
     while i < ids.len()
         invariant
-            vstd::laws_cmp::obeys_cmp::<&String>(),
-            initial == old(available)@, previous == old(ordered)@,
+            vstd::laws_cmp::obeys_cmp::<&String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+            btree_map_inv(available),
+            initial == old(available).deep_view(), previous == old(ordered)@,
             i <= ids@.len(),
             ordered@.len() == previous.len() + i,
             ordered@.take(previous.len() as int) == previous,
             forall|j: int| 0 <= j < i ==> {
-                let key = #[trigger] &ids@[j];
+                let key = (#[trigger] ids@[j])@;
                 initial.contains_key(key) && ordered@[previous.len() + j] == initial[key]
             },
-            available@ == initial.remove_keys(ids@.take(i as int).map(|_i, id: String| &id).to_set()),
+            available.deep_view() == initial.remove_keys(ids@.take(i as int).map(|_i, id: String| id@).to_set()),
         decreases ids.len() - i,
     {
         let id = &ids[i];
-        let ghost before = available@;
+        let ghost before = available.deep_view();
         match available.remove(&id) {
             Some(body) => {
-                assert(before.contains_pair(id, body));
+                assert(before.contains_pair(id@, body));
                 ordered.push(body);
             }
             None => {
-                assert(!before.contains_key(id));
-                assert(available@ =~= before);
+                assert(!before.contains_key(id@));
+                assert(available.deep_view() =~= before);
                 return Err(id);
             }
         }
         proof {
-            let prefix = ids@.take(i as int).map(|_i, id: String| &id);
-            let next = ids@.take(i + 1).map(|_i, id: String| &id);
-            assert(next =~= prefix.push(id));
-            prefix.lemma_push_to_set_commute(id);
-            assert(available@ =~= initial.remove_keys(next.to_set()));
+            let prefix = ids@.take(i as int).map(|_i, id: String| id@);
+            let next = ids@.take(i + 1).map(|_i, id: String| id@);
+            assert(next =~= prefix.push(id@));
+            prefix.lemma_push_to_set_commute(id@);
+            assert(available.deep_view() =~= initial.remove_keys(next.to_set()));
         }
         i += 1;
     }

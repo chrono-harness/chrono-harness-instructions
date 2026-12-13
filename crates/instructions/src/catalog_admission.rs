@@ -7,7 +7,18 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::OrdSpec;
+
 verus! {
+
+/// Rust lookup identifies keys by their ordering, including separately allocated equal strings.
+pub open spec fn contains_key<K: Ord>(set: Set<K>, k: K) -> bool {
+    exists|stored: K| #[trigger] set.contains(stored) && k.cmp_spec(&stored) is Equal
+}
+
 
 pub enum Registration<M, I> {
     Retained(M),
@@ -51,9 +62,10 @@ pub enum PathRole { Control, Source, Output }
 
 /// File variants sharing a source have already been grouped by their path.
 pub fn claim_path<K: Ord>(names: &mut BTreeSet<K>, path: K, role: PathRole) -> (out: Result<(), &'static str>)
-    requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures names@ == old(names)@.insert(path),
-        out == (if !old(names)@.contains(path) { Ok(()) } else { Err(match role {
+    requires vstd::laws_cmp::obeys_cmp::<K>(), btree_set_inv(old(names)),
+    ensures btree_set_inv(final(names)),
+        final(names)@ == if contains_key(old(names)@, path) { old(names)@ } else { old(names)@.insert(path) },
+        out == (if !contains_key(old(names)@, path) { Ok(()) } else { Err(match role {
             PathRole::Control => "source/control/alias overlap",
             PathRole::Source => "source/control overlap",
             PathRole::Output => "source/output/alias overlap",
@@ -93,14 +105,15 @@ pub enum OutputError { DuplicateId, DuplicatePath, EmptyRoots }
 pub fn output<K: Ord>(
     ids: &mut BTreeSet<K>, paths: &mut BTreeSet<K>, id: K, path: K, roots: usize,
 ) -> (out: Result<(), OutputError>)
-    requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures ids@ == old(ids)@.insert(id),
-        paths@ == if old(ids)@.contains(id) { old(paths)@ } else { old(paths)@.insert(path) },
+    requires vstd::laws_cmp::obeys_cmp::<K>(), btree_set_inv(old(ids)), btree_set_inv(old(paths)),
+    ensures btree_set_inv(final(ids)), btree_set_inv(final(paths)),
+        final(ids)@ == if contains_key(old(ids)@, id) { old(ids)@ } else { old(ids)@.insert(id) },
+        final(paths)@ == if contains_key(old(ids)@,id) || contains_key(old(paths)@,path) { old(paths)@ } else { old(paths)@.insert(path) },
         match out {
-            Err(OutputError::DuplicateId) => old(ids)@.contains(id),
-            Err(OutputError::DuplicatePath) => !old(ids)@.contains(id) && old(paths)@.contains(path),
-            Err(OutputError::EmptyRoots) => !old(ids)@.contains(id) && !old(paths)@.contains(path) && roots == 0,
-            Ok(()) => !old(ids)@.contains(id) && !old(paths)@.contains(path) && roots > 0,
+            Err(OutputError::DuplicateId) => contains_key(old(ids)@, id),
+            Err(OutputError::DuplicatePath) => !contains_key(old(ids)@, id) && contains_key(old(paths)@, path),
+            Err(OutputError::EmptyRoots) => !contains_key(old(ids)@, id) && !contains_key(old(paths)@, path) && roots == 0,
+            Ok(()) => !contains_key(old(ids)@, id) && !contains_key(old(paths)@, path) && roots > 0,
         },
 {
     if !ids.insert(id) { return Err(OutputError::DuplicateId); }
@@ -131,12 +144,13 @@ pub enum LocaleError { Duplicate, EmptyFrame }
 
 pub fn locale<K: Ord>(locales: &mut BTreeSet<K>, id: K, frame_empty: bool, notice_empty: bool)
     -> (out: Result<(), LocaleError>)
-    requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures locales@ == old(locales)@.insert(id),
+    requires vstd::laws_cmp::obeys_cmp::<K>(), btree_set_inv(old(locales)),
+    ensures btree_set_inv(final(locales)),
+        final(locales)@ == if contains_key(old(locales)@, id) { old(locales)@ } else { old(locales)@.insert(id) },
         match out {
-            Err(LocaleError::Duplicate) => old(locales)@.contains(id),
-            Err(LocaleError::EmptyFrame) => !old(locales)@.contains(id) && (frame_empty || notice_empty),
-            Ok(()) => !old(locales)@.contains(id) && !frame_empty && !notice_empty,
+            Err(LocaleError::Duplicate) => contains_key(old(locales)@, id),
+            Err(LocaleError::EmptyFrame) => !contains_key(old(locales)@, id) && (frame_empty || notice_empty),
+            Ok(()) => !contains_key(old(locales)@, id) && !frame_empty && !notice_empty,
         },
 {
     if !locales.insert(id) { return Err(LocaleError::Duplicate); }
@@ -145,8 +159,12 @@ pub fn locale<K: Ord>(locales: &mut BTreeSet<K>, id: K, frame_empty: bool, notic
 }
 
 pub fn register_atom<K: Ord, V>(atoms: &mut BTreeMap<K,V>, id: K, atom: V) -> (fresh: bool)
-    requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures atoms@ == old(atoms)@.insert(id,atom), fresh == !old(atoms)@.contains_key(id),
+    requires vstd::laws_cmp::obeys_cmp::<K>(), btree_map_inv(old(atoms)),
+    ensures btree_map_inv(final(atoms)), fresh == !contains_key(old(atoms)@.dom(), id),
+        if fresh { final(atoms)@ == old(atoms)@.insert(id, atom) } else {
+            exists|stored: K| #[trigger] old(atoms)@.contains_key(stored)
+                && id.cmp_spec(&stored) is Equal && final(atoms)@ == old(atoms)@.insert(stored, atom)
+        },
 {
     atoms.insert(id,atom).is_none()
 }
@@ -154,15 +172,16 @@ pub fn register_atom<K: Ord, V>(atoms: &mut BTreeMap<K,V>, id: K, atom: V) -> (f
 pub enum VariantError { Unregistered, Duplicate }
 pub fn variant<K: Ord>(locales: &BTreeSet<K>, variants: &mut BTreeSet<K>, locale: K)
     -> (out: Result<(), VariantError>)
-    requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures variants@ == if locales@.contains(locale) { old(variants)@.insert(locale) } else { old(variants)@ },
+    requires vstd::laws_cmp::obeys_cmp::<K>(), btree_set_inv(locales), btree_set_inv(old(variants)),
+    ensures btree_set_inv(final(variants)),
+        final(variants)@ == if contains_key(locales@, locale) && !contains_key(old(variants)@, locale) { old(variants)@.insert(locale) } else { old(variants)@ },
         match out {
-            Err(VariantError::Unregistered) => !locales@.contains(locale),
-            Err(VariantError::Duplicate) => locales@.contains(locale) && old(variants)@.contains(locale),
-            Ok(()) => locales@.contains(locale) && !old(variants)@.contains(locale),
+            Err(VariantError::Unregistered) => !contains_key(locales@, locale),
+            Err(VariantError::Duplicate) => contains_key(locales@, locale) && contains_key(old(variants)@, locale),
+            Ok(()) => contains_key(locales@, locale) && !contains_key(old(variants)@, locale),
         },
 {
-    broadcast use vstd::std_specs::btree::axiom_set_contains_deref_key;
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
     if !locales.contains(&locale) { return Err(VariantError::Unregistered); }
     if !variants.insert(locale) { return Err(VariantError::Duplicate); }
     Ok(())
