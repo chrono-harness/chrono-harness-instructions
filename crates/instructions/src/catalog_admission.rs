@@ -52,7 +52,7 @@ pub enum PathRole { Control, Source, Output }
 /// File variants sharing a source have already been grouped by their path.
 pub fn claim_path<K: Ord>(names: &mut BTreeSet<K>, path: K, role: PathRole) -> (out: Result<(), &'static str>)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures names@ == old(names)@.insert(path),
+    ensures final(names)@ == old(names)@.insert(path),
         out == (if !old(names)@.contains(path) { Ok(()) } else { Err(match role {
             PathRole::Control => "source/control/alias overlap",
             PathRole::Source => "source/control overlap",
@@ -94,8 +94,8 @@ pub fn output<K: Ord>(
     ids: &mut BTreeSet<K>, paths: &mut BTreeSet<K>, id: K, path: K, roots: usize,
 ) -> (out: Result<(), OutputError>)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures ids@ == old(ids)@.insert(id),
-        paths@ == if old(ids)@.contains(id) { old(paths)@ } else { old(paths)@.insert(path) },
+    ensures final(ids)@ == old(ids)@.insert(id),
+        final(paths)@ == if old(ids)@.contains(id) { old(paths)@ } else { old(paths)@.insert(path) },
         match out {
             Err(OutputError::DuplicateId) => old(ids)@.contains(id),
             Err(OutputError::DuplicatePath) => !old(ids)@.contains(id) && old(paths)@.contains(path),
@@ -132,7 +132,7 @@ pub enum LocaleError { Duplicate, EmptyFrame }
 pub fn locale<K: Ord>(locales: &mut BTreeSet<K>, id: K, frame_empty: bool, notice_empty: bool)
     -> (out: Result<(), LocaleError>)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures locales@ == old(locales)@.insert(id),
+    ensures final(locales)@ == old(locales)@.insert(id),
         match out {
             Err(LocaleError::Duplicate) => old(locales)@.contains(id),
             Err(LocaleError::EmptyFrame) => !old(locales)@.contains(id) && (frame_empty || notice_empty),
@@ -146,7 +146,7 @@ pub fn locale<K: Ord>(locales: &mut BTreeSet<K>, id: K, frame_empty: bool, notic
 
 pub fn register_atom<K: Ord, V>(atoms: &mut BTreeMap<K,V>, id: K, atom: V) -> (fresh: bool)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures atoms@ == old(atoms)@.insert(id,atom), fresh == !old(atoms)@.contains_key(id),
+    ensures final(atoms)@ == old(atoms)@.insert(id,atom), fresh == !old(atoms)@.contains_key(id),
 {
     atoms.insert(id,atom).is_none()
 }
@@ -155,7 +155,7 @@ pub enum VariantError { Unregistered, Duplicate }
 pub fn variant<K: Ord>(locales: &BTreeSet<K>, variants: &mut BTreeSet<K>, locale: K)
     -> (out: Result<(), VariantError>)
     requires vstd::laws_cmp::obeys_cmp::<K>(),
-    ensures variants@ == if locales@.contains(locale) { old(variants)@.insert(locale) } else { old(variants)@ },
+    ensures final(variants)@ == if locales@.contains(locale) { old(variants)@.insert(locale) } else { old(variants)@ },
         match out {
             Err(VariantError::Unregistered) => !locales@.contains(locale),
             Err(VariantError::Duplicate) => locales@.contains(locale) && old(variants)@.contains(locale),

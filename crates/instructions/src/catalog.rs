@@ -423,7 +423,7 @@ pub(crate) struct Body<'a> {
 
 /// Preserve each selected body exactly. A zero-length variant contributes no body.
 pub(crate) fn record_body<'a>(bodies: &mut Vec<Body<'a>>, body: Body<'a>)
-    ensures bodies@ == if body.text@.len() == 0 { old(bodies)@ } else { old(bodies)@.push(body) },
+    ensures final(bodies)@ == if body.text@.len() == 0 { old(bodies)@ } else { old(bodies)@.push(body) },
 {
     if !body.text.is_empty() {
         bodies.push(body);
@@ -438,21 +438,21 @@ pub(crate) fn place_section<'a>(
 ) -> (out: Result<(), &'a String>)
     requires vstd::laws_cmp::obeys_cmp::<&String>(),
     ensures
-        ordered@.take(old(ordered)@.len() as int) == old(ordered)@,
+        final(ordered)@.take(old(ordered)@.len() as int) == old(ordered)@,
         ({
-            let count = ordered@.len() - old(ordered)@.len();
+            let count = final(ordered)@.len() - old(ordered)@.len();
             let resolved = ids@.take(count).map(|_i, id: String| &id).to_set();
             &&& 0 <= count <= ids@.len()
             &&& forall|i: int| 0 <= i < count ==> {
                 let key = #[trigger] &ids@[i];
                 old(available)@.contains_key(key)
-                    && ordered@[old(ordered)@.len() + i] == old(available)@[key]
+                    && final(ordered)@[old(ordered)@.len() + i] == old(available)@[key]
             }
-            &&& available@ == old(available)@.remove_keys(resolved)
+            &&& final(available)@ == old(available)@.remove_keys(resolved)
             &&& match out {
                 Ok(()) => count == ids@.len(),
                 Err(id) => count < ids@.len() && id == &ids@[count]
-                    && !available@.contains_key(id),
+                    && !final(available)@.contains_key(id),
             }
         }),
 {
