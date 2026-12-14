@@ -120,7 +120,7 @@
     },
     {
       "id": "artifact.results",
-      "text": "Keep useful artifacts. Place code, current specs, needed experiments/data, sources, licenses and necessary program-maintained state properly. Retained run results and evidence need an explicit consumer or purpose, owner, bounded retention period or capacity and cleanup conditions; usefulness does not imply permanent retention. Search/enumeration/counterexample/boundary experiments stay useful without prose citations or main-build inclusion. Preserve reusable failure criteria or regressions."
+      "text": "Keep useful artifacts. Place code, current specs, needed experiments/data, sources, licenses and necessary program-maintained state properly. Retained run results and evidence need an explicit consumer or purpose, owner, bounded retention period or capacity and cleanup conditions; usefulness does not imply permanent retention. Search/enumeration/counterexample/boundary experiments stay useful without prose citations or main-build inclusion. Preserve reusable failure criteria or regressions.\n\nNever commit compiled binaries to a Git repository. This includes executables without a file extension, object files, static libraries and shared libraries, even when renamed, packaged or encoded. Check the contents and origin of changed files before committing. Executable source scripts and non-compiled resources remain eligible. Build required tools from source or download a pinned release and verify its digest. Keep outputs outside Git and ignore local build directories. For tracked binaries, migrate their consumers and verify the original entry points in a clean checkout before removing the repository copies."
     },
     {
       "id": "artifact.cleanup",
