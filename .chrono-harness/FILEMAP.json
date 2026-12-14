@@ -1921,11 +1921,6 @@
     },
     {
       "kind": "runtime-input",
-      "from": "input:proof-verus-launcher",
-      "to": "project:instructions"
-    },
-    {
-      "kind": "runtime-input",
       "from": "tool:verus",
       "to": "project:instructions-tests"
     },
@@ -1942,11 +1937,6 @@
     {
       "kind": "runtime-input",
       "from": "environment:RUSTUP_TOOLCHAIN",
-      "to": "project:instructions-tests"
-    },
-    {
-      "kind": "runtime-input",
-      "from": "input:proof-verus-launcher",
       "to": "project:instructions-tests"
     },
     {
