@@ -143,6 +143,16 @@
   ],
   "deliveries": [
     {
+      "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.21",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/241",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49261750864"
+      ]
+    },
+    {
       "requirement": "instructions/host-selection-and-rollback",
       "tag": "v0.1.17",
       "change": "changed",
