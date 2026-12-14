@@ -485,6 +485,13 @@
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
+      ],
+      "version_requirements": [
+        {
+          "consumer": "instructions.owner-check",
+          "feature": "set -o pipefail",
+          "minimum": "3.0.0"
+        }
       ]
     },
     {
