@@ -11,16 +11,5 @@
   "check": {
     "name": "check",
     "file": "check.yml"
-  },
-  "consumer": {
-    "repository": "chrono-harness/chrono-harness-copier",
-    "branch": "dev",
-    "workflow": "base-tools.yml",
-    "pin": ".config/mise/conf.d/chrono-harness.toml",
-    "jobs": [
-      "install (ubuntu-24.04)",
-      "install (macos-15)"
-    ],
-    "step": "Run the installed commands"
   }
 }
