@@ -484,7 +484,8 @@
       "program": "/bin/bash",
       "resolution": "PATH-once",
       "version_argv": [
-        "--version"
+        "-c",
+        "set -o pipefail || exit\nprintf '%s.%s.%s\\n' \"${BASH_VERSINFO[0]}\" \"${BASH_VERSINFO[1]}\" \"${BASH_VERSINFO[2]}\""
       ],
       "version_requirements": [
         {
