@@ -118,6 +118,12 @@ chrono-instructions event-regex
 
 上游规则的选择由正式检查收取生产及独立预期证明。规则 ID 和上游重复行按完整字节比较，选中条目保持上游顺序。关闭或空单选可离线使用。同步前检查输出是否包含受宿主管理的界标，失败时保留原指南。JSON 解码、Unicode 去首尾空白、树集合按键查询、网络和文件事务按各自边界工作。
 
+## 发布本仓二进制
+
+dev 的来源检查通过后，Release 工作流在 Linux x86_64 和 macOS arm64 构建并发布预览。维护者选择本仓已公开的预览标签，运行 `gh workflow run release.yml --ref dev -f preview="$PREVIEW_TAG"`。发行器核对该标签、固定源码、本仓 CI 和公开资产摘要，使用已验收的预览资产发布正式版。采用方自行选择安装版本和验证方式。
+
+如需从已有正式版恢复本仓安装 Action，运行 `gh workflow run replay-install-action.yml --ref dev -f tag="$STABLE_TAG"`。
+
 ## 本地检查产物
 
 原生编译在 `target/native-checks/` 下按次分配目录。正常完成会立即回收。强制中断后，已配置的同一小时维护任务负责清理超过 24 小时且没有进程持锁的目录。失败原件需要长期保留时，请在窗口内转存。

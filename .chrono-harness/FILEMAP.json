@@ -833,6 +833,22 @@
       }
     },
     {
+      "path": ".github/workflows/replay-install-action.yml",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:instructions-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".gitignore",
       "owner": "host",
       "surface": "product",

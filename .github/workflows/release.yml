@@ -6,10 +6,10 @@ on:
     branches: [dev, main]
   workflow_dispatch:
     inputs:
-      tag:
-        description: Existing public stable tag to replay the installation Action
-        required: false
+      preview:
+        description: Existing public preview tag from this repository to promote
         type: string
+        required: true
 permissions:
   contents: read
   actions: read
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   source:
     if: >-
-      (github.event_name == 'workflow_dispatch' && !inputs.tag) ||
+      github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
@@ -28,7 +28,6 @@ jobs:
       sha: ${{ steps.plan.outputs.sha }}
       tag: ${{ steps.plan.outputs.tag }}
       preview: ${{ steps.plan.outputs.preview }}
-      proof: ${{ steps.plan.outputs.proof }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -139,18 +138,15 @@ jobs:
           SOURCE_SHA: ${{ needs.source.outputs.sha }}
           TAG: ${{ needs.source.outputs.tag }}
           PREVIEW: ${{ needs.source.outputs.preview }}
-          PROOF: ${{ needs.source.outputs.proof }}
           BUILD_RECEIPTS: ${{ toJSON(needs.build.outputs) }}
           DIST: ${{ runner.temp }}/dist
         run: chrono-host-release publish-template-release
   publish-install-action:
     needs: [source, publish]
-    if: >-
-      always() && ((needs.publish.result == 'success' && needs.source.outputs.mode == 'stable') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' && inputs.tag))
+    if: needs.publish.result == 'success' && needs.source.outputs.mode == 'stable'
     permissions:
       contents: write
     uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@f2b14ec755c26fb383b9e9893abb6763709ba765
     with:
       binary: chrono-instructions
-      tag: ${{ inputs.tag || needs.source.outputs.tag }}
+      tag: ${{ needs.source.outputs.tag }}

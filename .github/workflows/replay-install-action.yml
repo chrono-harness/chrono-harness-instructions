@@ -1,0 +1,19 @@
+name: Replay the stable installation Action
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing public stable tag from this repository
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  publish-install-action:
+    if: github.ref == 'refs/heads/dev'
+    permissions:
+      contents: write
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@f2b14ec755c26fb383b9e9893abb6763709ba765
+    with:
+      binary: chrono-instructions
+      tag: ${{ inputs.tag }}
