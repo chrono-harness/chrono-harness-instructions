@@ -12,7 +12,7 @@
 
 Issue 分类、分支命名、PR 的关联与关闭及宿主选择方式见[贡献约定](docs/contributing.md)。
 
-本仓贡献者可以单独安装 [chrono-pr v0.1.0-alpha.2](https://github.com/chrono-harness/chrono-harness-pr/releases/tag/v0.1.0-alpha.2)，从仓库根目录使用 `pr-open`、`pr-status` 和 `pr-reminders` 跟进变更。仓库、分支和检查名登记在 `.chrono-harness/pr.json`。
+本仓贡献者可用 [chrono-pr](https://github.com/chrono-harness/chrono-harness-pr) 创建或核对指定 PR，按需处理操作结果附带的提醒。[查询指定候选](.chrono-harness/USAGE.md)
 
 ## 本仓检查
 
