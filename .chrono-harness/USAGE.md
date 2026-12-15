@@ -10,7 +10,7 @@
 
 根指南的刷新命令为 `mise run harness-setup`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.md)。
 
-用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
+需要核对指定候选时，运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。若 PR 工具在结果中附带相关提醒，按需跟进或交接。
 
 ## 本仓验证
 
