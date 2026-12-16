@@ -146,6 +146,16 @@
   "deliveries": [
     {
       "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.23",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/255",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49794868807"
+      ]
+    },
+    {
+      "requirement": "instructions/consumer-necessity",
       "tag": "v0.1.22",
       "change": "changed",
       "state": "ready",
