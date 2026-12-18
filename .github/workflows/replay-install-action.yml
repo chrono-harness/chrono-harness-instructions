@@ -13,7 +13,7 @@ jobs:
     if: github.ref == 'refs/heads/dev'
     permissions:
       contents: write
-    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@edde4f418b426513cb157bbdb7362195005c7e5e
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@bd6d51ce930c7cf1c9fd969d393beab45c929709
     with:
       binary: chrono-instructions
       tag: ${{ inputs.tag }}
