@@ -38,7 +38,9 @@ Default to fixing proven defects. Before changing an upstream template, tool or 
 
 A tool rejecting a valid field it promises to accept qualifies for repair. Supporting a new field the tool correctly rejects is a feature. Even with write permission or a hotfix label, adding an upstream feature requires explicit user authorization for that feature. Stay within scope. Keep downstream concepts, configuration and business rules downstream.
 
-When permitted, make the smallest repair that restores the contract. Verify the original example and open a PR under the upstream contribution process. A fork PR is also an option.
+Give upstream maintainers a case they can reproduce without the consumer’s repository. For example, suppose version 2 accepts a nonnegative count but rejects zero. In the issue or PR, cite the contract, show the input `{"count":0}` and give the expected success and actual error. Keep the original project paths, configuration, logs and business mapping downstream. Renaming the consumer must leave upstream code, documentation and tests unchanged.
+
+When permitted, make the smallest repair that restores the contract. Verify the standalone case and open a PR under the upstream contribution process. A fork PR is also an option. Repeat the original operation downstream with the fixed version.
 
 Without repair permission, open or reuse an upstream issue for the same problem. Include the version and reproduction. Link it from a tracking issue in the affected repository. State the affected operation and recovery check. For example, after an installer fix, repeat the original failing installation with the fixed version and record results locally.
 
