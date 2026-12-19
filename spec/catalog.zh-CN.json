@@ -1,0 +1,216 @@
+{
+  "schema": 2,
+  "repository": "chrono-harness/chrono-harness-instructions",
+  "requirements": [
+    {
+      "id": "instructions/consumer-necessity",
+      "title": "以实际使用方核实需求",
+      "behavior": "沿每一条消费分支找到具名使用方、固定入口和可观察结果，或已明确需求与验收的在研目标。记录移除该对象会影响哪个结果，以及可用替代方案。",
+      "acceptance": [
+        "只有专属测试或过去一次 CI 通过时，不能据此激活新对象。",
+        "选择 candidate.isolation 的中英文宿主和贡献约定均按实际影响选分支。可独立验收交付的单项功能、修复或文档默认用 feature/，跨仓分工也逐项判断。改动稳定性、规则、门控或必须联合验证时先用新建的 integration/。范围变化时重新判断，保留必需检查。",
+        "选择 candidate.landing 的中英文宿主只处理 PR 操作随结果给出的相关提醒。任务开始、结束和交接均不单独查询提醒，核对指定候选和实际落地的要求不变。",
+        "无法取得身份、版本或调用证据时保留 unknown。退役须有需求取消证据，或替代覆盖及真实使用方迁移验收。",
+        "中英文宿主按 artifact.results 核对变更文件的内容和来源，禁止将编译产物及其封装提交到 Git。无扩展名的编译程序和库在禁令内，可执行源码脚本和非编译资源不受影响。需要的工具从源码构建或安装经校验的固定发行件，输出不入库。已跟踪的产物须迁移使用方并在干净检出中验证原入口后再移除。",
+        "选择 goal.deliverable 的中英文宿主能区分来源未确认、已确认陈述者及对指定用途可采信。下游可沿用权威范围、对象和时点仍适用的原件，每条采信的推导无环且可追到权威来源。移除检查及其独有证据后，每个使用方的目标仍须有一组完整有效的前提。",
+      "提出额外回查或校验的使用方须指出缺失事实和会改变决定的结果。已绑定的同一不可变文件可沿用核对结果，新收到的字节需与清单绑定。",
+      "中英文默认指南按 goal.deliverable 说明复杂任务的用例、分工、上游修复和独立验收，区分声明、观察、验证和采用。反例失去可读性不能解除冲突。",
+      "中英文宿主按 goal.deliverable 或 action.autonomy 处理下游任务时，默认只对已证实的上游缺陷做最小修复。证据不足时不改上游。写权限、下游需求和 hotfix 名义均不授权新增功能。新增上游功能须获用户显式授权，下游专属概念始终留在下游。",
+      "按 registry.explicit 区分引用、等待和采信。已发布工具检查后续候选可以成立，跨阶段互等未产出的结果仍须解环。",
+      "按 cost.measure 比较未知组合对行动与必需验收的影响，说明停止和重开条件。按 recovery.bounded 区分单次安全恢复、窗口内重复故障和首次完整性风险。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "instructions/dependency-upgrade",
+      "title": "按宿主授权和使用方风险处理依赖升级",
+      "behavior": "中英文宿主默认收到可单独选择或排除的 dependency.upgrade 规则。维护 Agent 优先处理安全更新，核对每项更新的来源、生态兼容范围和实际使用方，接手风险升级与验证失败。",
+      "acceptance": [
+        "只有宿主明确允许且全部更新兼容、受影响行为有验证、必需检查通过的固定候选可自动合并。Cargo 默认版本要求 0.20 不能据此自动接受 0.21。组合更新中有未知项时转给 Agent。",
+        "Agent 完成必要迁移并复验。仅对照适用版本的既有约定和失败证据确认上游缺陷后，才按权限最小修复或报告。新增上游功能须获用户显式授权，禁止带入下游专属概念。外部阻塞保留证据、影响和恢复条件。恢复后复验，合并后核实落地提交与适用验收。"
+      ],
+      "requires": ["instructions/generate-host-guide"]
+    },
+    {
+      "id": "instructions/development-languages",
+      "title": "默认用 Rust 开发、Verus 形式化验证和 sh 编写脚本",
+      "behavior": "中英文宿主默认接收 method.development-languages。开发者用 Rust 编写程序，用 Verus 对 Rust 代码进行形式化验证，脚本只用 sh。测试、辅助工具和临时脚本也遵守这些默认约定。",
+      "acceptance": [
+        "未指定其他语言时，默认指南不再允许用 Python 等其他语言开发，也不再为 shell 脚本的测试单列 Python 例外。",
+        "宿主能单独选用或排除 method.development-languages，独立选择 test.same-language。"
+      ],
+      "requires": ["instructions/generate-host-guide"]
+    },
+    {
+      "id": "instructions/plain-language",
+      "title": "让人听懂解释，也能自己判断",
+      "behavior": "中英文默认指南的 communication.plain-language 把费曼式举例检验和尼采式追问前提作为日常对话和工程判断的默认方法。理解需求、设计、实现和验收时，在决定和行动前都用这两种方法。对话、进度更新和交付说明先直接回答。",
+      "acceptance": [
+        "问“指南写了这条规则，回答就会遵守吗”时，能举出文字相同、行为不同的例子，指出要核对的实际回答。比喻要说明适用边界，不能用它代替证据。简单事实直接答，无需提人名或硬套比喻。",
+        "建议增加一道检查时，能用实例说明它会改变哪项决定，追问自己采用的标准。反例推翻前提就调整建议，缺证时说明未知，继续追问不再影响选择或必要验收时停止。",
+        "问“改好了吗”时先说结果。对方没听懂时，换用熟悉的例子或说法，解释必要术语，区分已知和未知。",
+        "讨论“检查越多越好”时，说明这个标准奖励什么、谁从中受益、谁承担代价。由 Agent 解释取舍，简单问题无需套用一串反问。",
+        "在对话中解释为什么检查通过后用户仍读到旧规则，先给结论，再用详细的 ASCII 关系图标出检查、发布和宿主同步各自的职责、交接内容、分支条件和可核实的结果。"
+      ],
+      "requires": ["instructions/generate-host-guide"]
+    },
+    {
+      "id": "instructions/explain-root-causes",
+      "title": "从触发条件解释用户观察到的结果",
+      "behavior": "选择 evidence.failure 的中英文宿主从用户或调用方的预期和实际结果追查每个问题，用本次操作的原始证据解释触发条件如何产生顶层结果。",
+      "acceptance": [
+        "两个运行给出同一冲突提示，一个编译失败，一个按条件跳过时，解释各自的触发条件、上层判定和结果，并注明各自依据的运行。",
+        "只有冲突提示和邻近的成功响应时，说明已知环节和仍缺的事实，指出哪项证据能区分可能原因。"
+      ],
+      "requires": []
+    },
+    {
+      "id": "instructions/generate-host-guide",
+      "title": "从宿主登记生成指南",
+      "behavior": "init 采用所选 catalog 与输出计划，generate 按显式引用、语言和布局生成宿主指南，保留源字节及宿主管理的内容。",
+      "acceptance": [
+        "模板宿主可从同一组稳定规则 ID 发布和同步英文或简体中文。未指定语言的规则订阅者继续读取中文。",
+        "共享内容在同一输出只出现一次，默认依赖先于引用者。根指南保留受管块外原文及相对链接。",
+        "无效引用、环、重复输出身份、缺译文、已有文件归属不明或目标冲突均在写入前报错。部分写入失败时核对本次内容后回滚。"
+      ],
+      "details": "生成器消费显式的 schema 2、atomic-rules/relative-alias/v3 计划。每项输出登记录入身份、路径、格式、locale、根引用与元数据。无布局采用稳定 DFS；具名布局检查标题语言、深度、每个非空内容节点恰好一次。同一内容可由 inline 或 .chrono-harness 内的文件产生，保存原 UTF-8 字节。init --methodology 将显式材料绑定为 file atom，未知语言为 und。init --locale 作用于新根，已有显式设置冲突应在写入前报错。根指南只接管标识块，完整 Markdown 和 skill 用起止身份标识，skill frontmatter 从首字节起。先验证计划全部输入、路径及链接，再由父向子创建目录，最后发布新 manifest。按当前 manifest 决定本次输出，显式退役被移除的旧输出。翻译等价与组合完整性由实际使用方判断。",
+      "requires": []
+    },
+    {
+      "id": "instructions/host-selection-and-rollback",
+      "title": "保全宿主选项和多文件输出",
+      "behavior": "独立宿主通过公开入口选择规则、接收上游更新并发布多个输出。部分失败须保全已有用户内容。",
+      "acceptance": [
+        "改变上游选中规则后，宿主受管内容反映新规则，宿主自有段落仍能逐字读取。",
+        "rules --trace 只读返回选择策略、发布来源和各规则正文摘要，区分已选和已排除，按本次语言与内容核对受管块并定位宿主自有段落。实际使用须由执行者另行提供依据。",
+        "rules --trace --embedded 离线使用本次程序内置目录，提供与同语言 publish-rules 一致的数据摘要。重复选择只输出一次，异版、异语言、退订或过期副本不能证明已采用当前规则。",
+        "中途发生写入失败时，先前已写目标恢复到适用的原内容，有冲突的原件保留并报告其位置。"
+      ],
+      "requires": [
+        "instructions/independent-generator-tests",
+        "instructions/generate-host-guide",
+        "inputs/portable-host-inputs"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/10"
+      ]
+    },
+    {
+      "id": "instructions/independent-generator-tests",
+      "title": "独立验证指南生成器",
+      "behavior": "生成器专属测试作为独立 Rust 测试项目引用真实产品，按登记的操作测试选择、渲染和发布。",
+      "acceptance": [
+        "执行测试所用生成器来自产品库，检查原件能指回测试入口与产品输入。",
+        "改变生成器的行为后，专属用例能核出实际产物与预期的差异。"
+      ],
+      "requires": [
+        "main/component-ownership",
+        "judge-projects/test-language-contract",
+        "instructions/generate-host-guide"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/9"
+      ]
+    },
+    {
+      "id": "instructions/event-machine",
+      "title": "在会话和 GitHub 工作事件中使用同一个公开机器名",
+      "behavior": "选择 collaboration.github-agent-identity 的宿主要求 Agent 在新会话首次回复显示 chrono-instructions machine 的输出。本机 v6 事件省略 machine 时使用同一解析器。",
+      "acceptance": [
+        "优先读取 ~/.chrono-harness/machine 的单行公开别名。配置错误或包含 IP 地址时失败，不回显原值。",
+        "配置缺失时以系统主机名计算 SHA-256，按固定词序生成四词名。相同输入跨会话稳定，不查询网络或公开系统输入。",
+        "预览、普通事件摘要和回读名称相同。代发保留原名，受保护操作仍按登记的 v5 绑定验签。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/189",
+        "https://github.com/chrono-harness/chrono-harness-instructions/issues/190"
+      ]
+    },
+    {
+      "id": "instructions/engineering-issue-collaboration",
+      "title": "在研发 Issue 中交接工作并逐项验收",
+      "behavior": "选择 collaboration.github-contribution 的宿主按共用贡献约定跟踪研发 Issue。创建者列出可以独立勾选的验收结果，每个接手的 agent 及时在原 Issue 留言说明自己负责的工作。负责交付的 agent 在全部验收后及时关闭对应 Issue。",
+      "acceptance": [
+        "通过网页、CLI 或 API 创建功能、路线图、工程任务或缺陷修复 Issue 时，正文含至少一条未勾选的验收项。维护者验证结果后在原正文勾选对应项。",
+        "每个开始处理同一 Issue 的 agent 都在讨论区说明自己的分工；启用工作事件署名的宿主可从留言复核 task / started 事件。",
+        "中英文宿主指南均要求研发 Issue 默认使用详细的 ASCII 关系图。首次接手的读者能沿有向连线辨认参与者职责、交接内容、影响结果的分支条件和可观察的验收终点。只有一句话就能说清且没有关系需要解释的事项可用文字。",
+        "中英文宿主的负责 agent 能逐个核对相关 Issue。全部验收的 Issue 有证据且在 GitHub 显示已完成关闭，仍待验收的 Issue 保持开放并说明剩余条件和下一步。",
+        "中英文贡献规则均要求用受影响版本的既有约定和失败证据确认上游缺陷。缺证时不改上游。有权限时向上游提交经过验证的最小修复 PR，缺少修复权限时用上游 Issue 报告问题，并在受影响的本仓用关联 Issue 跟踪恢复。新增上游功能须获用户显式授权，禁止带入下游专属概念。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/112",
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/114",
+        "https://github.com/chrono-harness/chrono-harness-main/issues/94"
+      ]
+    }
+  ],
+  "deliveries": [
+    {
+      "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.23",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/255",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49794868807"
+      ]
+    },
+    {
+      "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.22",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/252",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49564804019"
+      ]
+    },
+    {
+      "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.21",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/241",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49261750864"
+      ]
+    },
+    {
+      "requirement": "instructions/host-selection-and-rollback",
+      "tag": "v0.1.17",
+      "change": "changed",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/199",
+        "https://github.com/chrono-harness/chrono-harness-instructions/actions/runs/49001074500"
+      ]
+    },
+    {
+      "requirement": "instructions/consumer-necessity",
+      "tag": "v0.1.17",
+      "change": "changed",
+      "state": "ready",
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-instructions/pull/194"]
+    },
+    {
+      "requirement": "instructions/event-machine",
+      "tag": "v0.1.17",
+      "change": "added",
+      "state": "ready",
+      "evidence": ["https://github.com/chrono-harness/chrono-harness-instructions/pull/192"]
+    },
+    {
+      "requirement": "instructions/engineering-issue-collaboration",
+      "tag": "v0.1.14",
+      "change": "added",
+      "state": "ready",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/112",
+        "https://github.com/chrono-harness/chrono-harness-instructions/pull/114",
+        "https://github.com/chrono-harness/chrono-harness-main/issues/94"
+      ]
+    }
+  ]
+}

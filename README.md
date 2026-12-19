@@ -1,74 +1,94 @@
 # chrono-harness-instructions
 
-按宿主规则生成项目指南。
+[简体中文](README.zh-CN.md) · [Contributor setup](.chrono-harness/USAGE.md) · [GitHub conventions](docs/contributing.md) · [Product SPEC](spec/catalog.json)
 
-使用 `cargo build --locked --manifest-path crates/instructions/Cargo.toml` 构建。运行 `mise run harness-setup` 安装本仓固定的工具，再运行 `mise exec -- ./check.sh` 检查格式、构建、测试和证明。检查读取 Verus 返回的编译依赖，将生产判法和独立预期的完整字节逐项与本次输入核对。
+Generate project guides from host-selected rules. **Use a subscription** to follow published rules by ID. **Use a local manifest** to maintain your own sources, layouts, Markdown and skills. Choose one owner for the managed block in a host.
 
-`init --host-root DIR` 在宿主内登记输入并创建指南；`generate --host-root DIR` 根据已登记的输入更新指南。运行期间独占该宿主，失败时仅回滚仍与本次发布匹配的对象。成功或完整回滚后自动删除临时目录。回滚遇到独立改动时，错误中给出精确路径和仍保存原件的工作树临时目录。中断后从 Git 核对工作树并重新执行。长期保留的源文件和生成指南归宿主 Git 管理。
+## Try it in a new directory
 
-如需文件日志，安装 `chrono-diagnostics` 并在宿主的 `.chrono-harness/logging.json` 选择目录、大小、份数和可选保留时间。指令工具通过已发布的 `cli-events-v1` 协议交给该工具写入。查看所选目录下的 `runtime.jsonl`，按 `producer=chrono-instructions` 选取记录。旧版写在该目录的 `chrono-instructions/` 子目录，升级前仍需留存的日志可转入宿主的持久存储。未配置文件日志的安装可以单独运行。
+Choose a [release](https://github.com/chrono-harness/chrono-harness-instructions/releases) and download the binary for your platform, `methodology-attribution.md`, `trureturing-Apache-2.0.txt` and `SHA256SUMS`. Verify SHA-256 against the manifest and install the executable as `chrono-instructions` on PATH outside your worktree. Keep the license and attribution with it. Replace the binary with another verified tag to upgrade or roll back. To build from source, run `cargo build --locked --manifest-path crates/instructions/Cargo.toml`.
 
-从[本工具的发行页](https://github.com/chrono-harness/chrono-harness-instructions/releases)选定标签，下载对应平台的二进制、`methodology-attribution.md`、`trureturing-Apache-2.0.txt` 和 `SHA256SUMS`，验算 SHA-256 后安装为工作树外的 `chrono-instructions`。升级和回退按所需标签独立替换该二进制。
+Run this example from a Unix directory where `guide-demo` does not yet exist.
 
-Issue 分类、分支命名、PR 的关联与关闭及宿主选择方式见[贡献约定](docs/contributing.md)。
+```sh
+mkdir guide-demo
+chrono-instructions init --host-root guide-demo --locale en
+chrono-instructions generate --host-root guide-demo
+```
 
-本仓贡献者可用 [chrono-pr](https://github.com/chrono-harness/chrono-harness-pr) 创建或核对指定 PR，按需处理操作结果附带的提醒。[查询指定候选](.chrono-harness/USAGE.md)
+Open `guide-demo/CLAUDE.md`. Its relative alias `AGENTS.md` leads to the same guide. The second command that writes guides should report zero changes. The count describes writes only. No judges run during generation.
 
-## 本仓检查
+## Maintain a local catalog
 
-从本仓根目录运行 `mise exec -- ./check.sh`。它安装本仓固定的发行工具，按 Git 基线和候选的 FILEMAP 选择操作。事务修复的变更同时运行产品证明、独立测试证明及原生回滚用例。GitHub 的 `Instructions / recovery` 单元上传真实报告和编译回执，`check` 汇总作业使用 `chrono-harness check --collect` 读回这些原件。CLI 会报告原操作失败原因。
+`init` registers sources in the host and generates guides. Edit `.chrono-harness/instructions/catalog.json` and `.chrono-harness/instructions/manifest.json` to choose references, output paths, locales and layouts. Run `chrono-instructions generate --host-root DIR` after edits. Keep long-lived sources and guides in host Git. Without an explicit language, a fresh root uses Simplified Chinese. `--methodology FILE` retains a single opaque file atom whose language defaults to `und`. `--host-context FILE` supplies host text. Use readable UTF-8 regular files. Omitted options on a registered host retain the original sources. Explicit conflicts fail before writing.
 
-## 继承上游规则
+Give the generator exclusive access to the host. On failure it rolls back only objects still matching its own publication. It removes temporary directories after success or complete rollback. If independent edits prevent recovery, the error identifies the affected paths and worktree directory containing originals. Preserve those originals and compare with Git before resolving conflicts or retrying after interruption.
 
-模板可以在 mise 的 `[env]` 中设置 `CHRONO_INSTRUCTIONS_LOCALE = "en"` 或 `"zh-CN"`，供 `rules` 和 `sync-rules` 读取对应语言的公开规则。未设置时沿用中文。`publish-rules --locale en` 从同一 catalog 导出英文快照。
+<a id="继承上游规则"></a>
+## Subscribe to rules
 
-在仓库根目录运行 `chrono-instructions rules --host-root .`。命令每次读取上游最近一次通过检查后发布的数据，将本仓接纳的规则和 ID 写到标准输出。运行 `chrono-instructions sync-rules --host-root .` 会把相同的选择写入根 `CLAUDE.md` 的生成块，并将 `AGENTS.md` 链接到它。本仓追加说明保存在块外。克隆仓库后可以直接阅读已提交的全部规则。重复同步相同规则时文件保持原样，获取失败时保留已有规则。读取规则需要 HTTPS 和 curl。上游暂不可用时命令返回错误；本地说明仍在仓库内。
+Use a host without a local manifest. Set `CHRONO_INSTRUCTIONS_LOCALE = "en"` or `"zh-CN"` in mise's `[env]`. Without it, subscriptions retain the Chinese default. English is the default interface for help and messages. For a one-off selection, set the environment variable on that invocation.
 
-使用 `chrono-instructions rules --host-root . --trace` 只读核对继承规则。JSON 中的 `selection` 给出宿主策略和输入摘要，`source` 指向此次读取的语言、URL 和原始发布数据的 SHA-256。每项 `rules` 保留 ID、正文 SHA-256 和是否选中。关闭或空白名单时不联网，来源为空。固定宿主提交和这些摘要后再比较两次读取。
+From the host root, run `chrono-instructions rules --host-root .` to print selected IDs and text from the latest verified publication. Run `chrono-instructions sync-rules --host-root .` to update the managed block in `CLAUDE.md` and its relative alias `AGENTS.md`. Write host notes outside that block. Commit the guide so readers can work from a clone. Repeating a sync with the same inputs leaves the files alone. Fetches require HTTPS and curl. A fetch failure returns an error and preserves existing text.
 
-固定程序版本后，跨仓查询用 `chrono-instructions rules --host-root . --trace --embedded` 离线核对相同宿主。此时 `source.url` 为 `embedded:rules.json` 或 `embedded:rules.en.json`，摘要取自同一程序按该语言执行 `publish-rules` 的输出。按目录摘要、语言、ID 和正文摘要区分规则。只有选中且受管块为 `current` 的规则才计入当前指南，别名不重复计数。此结果只针对本次内置目录，线上发布可能已前移。
+Choose a policy in `.chrono-harness/rules.json`. With no selection file, all rules including future IDs apply.
 
-`guide` 单列 CLAUDE.md 的摘要、AGENTS.md 是否为正式别名以及宿主自有段落的字节区间 `[start,end)`。受管块与本次选择逐字相同为 `current`，不同为 `stale`，缺少文件或受管块为 `missing`。查询成功退出 0，读取或校验失败退出 1。实际采用 `use` 保持 `unknown`，由执行者用读取的指南摘要、规则 ID 和具体行动补证。单独引用、生成或选择一条规则都无法证明执行者用过它。
-
-缺省时接纳全部上游基础规则，包括今后新增的 ID。需要定制时，在本仓 `.chrono-harness/rules.json` 选择一种写法。
-
-| 选择 | 文件内容 |
+| Selection | File content |
 | --- | --- |
-| 接纳全部 | `{"mode":"all"}` |
-| 接纳全部，屏蔽指定规则 | `{"mode":"all","exclude":["job.wait"]}` |
-| 只接纳指定规则 | `{"mode":"only","include":["job.wait","artifact.cleanup"]}` |
-| 关闭上游规则 | `{"mode":"off"}` |
+| All | `{"mode":"all"}` |
+| All except named rules | `{"mode":"all","exclude":["job.wait"]}` |
+| Only named rules | `{"mode":"only","include":["job.wait","artifact.cleanup"]}` |
+| Disable the subscription | `{"mode":"off"}` |
 
-选择按完整 ID 匹配。上游修改同一 ID 的文字会随下次读取生效。已移除的 ID 自动失效。关闭和空白名单均可离线使用。可在[公共规则数据](https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules/rules.json)查看当前可选 ID。
+IDs match in full. Revised text takes effect at the next read. Removed IDs cease to apply. Disabled and empty allowlists work offline. Browse the [English](https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules/rules.en.json) and [Chinese](https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules/rules.json) feeds. `publish-rules --locale en` exports English from the embedded catalog. Changes to the catalog or default manifest publish automatically after successful checks on `dev`. Readers can fetch updated data without replacing their binaries or templates. A committed guide still requires synchronization.
 
-默认规则 `communication.plain-language` 用一条可核实的测试结果说明怎样写给新读者。`recovery.bounded` 说明读写超时、编译失败、断言失败、磁盘不足和进程被终止时怎样查原错，何时可以重试。两条可以分别开关。外部写入超时的例子给出安全重放的条件和盲目重发的反例。[异常处置模型和运行方法](docs/recovery-model.md)
+For example, select `communication.plain-language` to explain a test result with verifiable evidence. Independently select `recovery.bounded` for timeouts, compiler errors, assertion failures, full disks and terminated processes. The [recovery model](docs/recovery-model.md) demonstrates safe replay and a counterexample to blind retry.
 
-上游维护者修改产品的 catalog 或默认 manifest 后，dev 的检查通过即自动发布规则。下游无需更新二进制、模板或提交。维护自己完整登记的项目也可继续使用 init 和 generate。
+### Check which rules reached a host
 
-整份 catalog 校验以及每个输出的依赖遍历使用同一 Verus 实现。遍历保留根和引用的声明顺序，返回恰好所需的原节点，且依赖先于引用者。布局按节依次取得对应 ID 的原正文。指南渲染与 feed 序列化使用这份正文列表，零字节正文不进入列表。仅含空白的正文可以参加指南渲染，发布 feed 时须遵循下游的非空白规则。标准库树集合按完整字符串比较和查找，Serde 解码并编码数据，Unicode 去首尾空白由 Rust 提供。文件读取、渲染标记、网络和事务由各自入口处理。
+```sh
+chrono-instructions rules --host-root . --trace
+chrono-instructions rules --host-root . --trace --embedded
+```
 
-事务生成的正式检查同时收取产品和专属测试的 Verus 原件，并执行中途发布失败的回滚用例。该用例通过独立测试构建观察当前线程实际进入 `publication_decision::repair`，同时验证宿主文件恢复。移除这次生产调用会让用例报告 `E_VERUS_COVERAGE`。本项覆盖被执行的回滚场景。优化后的发行二进制及其他函数的实际调用覆盖仍须分别验收。
+Both commands are read-only. Pin the host commit before comparing results. `selection` records policy and input digest. `source` records locale, URL and SHA-256 of the raw feed. Disabled or empty selections skip the network and have a null source. Each `rules` row records ID, body SHA-256 and selection. The offline form uses a fixed binary's catalog. Its `embedded:rules.json` or `embedded:rules.en.json` digest matches that binary's corresponding publication. Live publication may have advanced.
 
+`guide` identifies the canonical file digest, alias status and host-owned byte ranges `[start,end)`. An exact block is `current`, a different block is `stale`, and an absent file or block is `missing`. Count only selected rules with a current block, once per catalog digest, locale, ID and body digest. The alias adds no copy. Successful queries exit 0, read or validation failures exit 1. Actual `use` stays `unknown` until the executor provides the guide digest, rule IDs and actions taken.
 
-## GitHub 工作事件
+## Diagnose a failed command
 
-### 验证受保护的 agent
+| Code | What to check |
+| --- | --- |
+| `E_USAGE` | Read `--help`. Check argument order, option values, repetition and required host paths. |
+| `E_GENERATION` | Check registration, source paths, UTF-8, links, markers and conflicting edits. Preserve any rollback originals. |
+| `E_RULES` | Check selection JSON, locale, network access and feed validity. Use `generate` on a host with a local manifest. |
+| `E_GITHUB_EVENT` | Check the original input, event structure, machine alias and applicable trust bindings. Keep an unverified identity unknown. |
+| `E_LOG_CONFIG`, `E_LOG_WRITE` | Inspect diagnostics setup, storage and the reported operation status before repeating a write. |
 
-接收方给需要识别的 agent 登记稳定的 `principal`。每个 `(principal, machine)` 对应一把独立的 OpenSSH Ed25519 公钥。换账号或 bot 时沿用该绑定，换机器时登记新绑定。同一机器可以运行多个会话。已验证会话用 `(principal, machine, session)` 区分，跨会话工作用 `task` 关联。签名者报告运行时路径、模型、父会话和执行结果。需要授权委派时，另核对父方签发的记录。
+Configuration or transport failures in logging and usage errors exit 2. Command or output failures exit 1. Preserve the underlying diagnostic. Optional file logging requires `chrono-diagnostics`. Set directory, size, rotation count and optional retention in `.chrono-harness/logging.json`. Filter the selected directory's `runtime.jsonl` for `producer=chrono-instructions`. The tool uses `cli-events-v1`. Move older records from the `chrono-instructions/` subdirectory to host storage before upgrade if needed. Without file logging the binary runs independently.
 
-**登记公钥。** 发布方用专用的 OpenSSH Ed25519 私钥签发事件。当前工具读取本地无口令的 OpenSSH 密钥文件，私钥只对负责该身份的运行账号可读。在接收方独立控制的配置中登记公钥，例如用下面的命令生成一行绑定。通过已有可信渠道核对公钥指纹。验证服务从受控配置读取这份文件，候选 PR、评论和正文提供的密钥没有登记效力。
+<a id="github-工作事件"></a>
+## GitHub work events
+
+<a id="验证受保护的-agent"></a>
+### Verify a protected agent
+
+The receiver registers a stable `principal` with one dedicated OpenSSH Ed25519 public key per `(principal, machine)`. Retain the binding across accounts or bots. Register a separate binding on a new machine. Distinguish verified sessions by `(principal, machine, session)` and link related work by `task`. The signer reports runtime path, model, parent and outcome. Verify the parent's signed record separately when delegation requires authorization.
+
+**Register a key.** The publisher uses a dedicated unencrypted OpenSSH Ed25519 private key readable only by the responsible account. Verify the fingerprint over an existing trusted channel. Generate a binding like this in receiver-controlled configuration.
 
 ```sh
 jq -n --rawfile pub signer.pub '[{principal:"release",machine:"builder-a",public_key:($pub|rtrimstr("\n"))}]' > bindings.json
 ```
 
-轮换时以新公钥替换对应行，撤销时移除该行。读取器按当前配置验证，重复名称绑定或复用公钥会使验证失败。机器名标识被授予密钥的运行环境。能够读取同一私钥的进程都能以该身份签发，包括密钥被复制后的持有者。
+The verifier reads only its controlled file. Keys supplied by a candidate PR, comment or body have no authority. Replace a row on rotation and remove it on revocation. Duplicate bindings or reused keys fail verification. Every reader of the private key, including anyone holding a copy, can sign as the named identity on that machine.
 
-**签发和读取。** 先创建可编辑的 GitHub 对象，以取得它的永久节点 ID。对象分配完成前，受保护身份为未知。以下示例使用已创建的 Issue 评论。Issue、PR、评论和评审使用各自 REST API 的原对象。签名者把 `signed.md` 写回同一对象的 body。接收方从独立选定的 GitHub API 地址读取当前完整对象。
+**Sign and read.** First create an editable GitHub object to obtain its permanent node ID. Until assignment, protected identity stays unknown. The example uses an existing issue comment. For issues, PRs, comments and reviews use the original object from the corresponding REST API. Write the signed body back to that same object. The receiver retrieves the complete current object from an independently chosen GitHub API endpoint.
 
 ```sh
 gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" > object.json
-# event.json 只含 agent、session、model、parent、task、event、action、state、target。message.md 是准备发布的正文。
+# event.json contains only agent, session, model, parent, task, event, action, state and target.
+# message.md holds the prose to publish.
 jq -n --slurpfile e event.json --rawfile b message.md \
   '{event:$e[0],body:$b,principal:"release",machine:"builder-a"}' > request.json
 chrono-instructions event-format --sign-key signer --source object.json < request.json > signed.md
@@ -77,24 +97,24 @@ jq -n --rawfile body signed.md '{body:$body}' | gh api --method PATCH \
 gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions event-read --trust bindings.json
 ```
 
-成功退出 0，输出 `authentication=verified`、`principal`、`machine`、九字段 `event` 和来自 API 的 `github` 对象。两个账号即使分别显示 MEMBER 和 NONE，也可以代表同一签名身份。`github.author_id` 和 `author_association` 描述原对象作者。评论可能经第三方编辑。敏感动作须从受信任的 GitHub 事件或凭据取得实际操作者，另查其在目标仓的有效权限及宿主规则。缺失的关系为 null。调用者必须确认期望的 principal，再按其权限消费事件。未知密钥、来源不符、旧记录或签名失败均退出非零。保留未知，禁止降级到正文自报后执行受保护动作。
+On exit 0 require `authentication=verified` and the expected `principal`. Output includes `machine`, the nine-field `event` and API-derived `github`. Accounts showing MEMBER and NONE can represent the same signer. `github.author_id` and `author_association` describe the original author. A missing association is null. A third party may have edited the body. For sensitive operations, obtain the actor from trusted GitHub events or credentials and check current repository permissions and host policy. Unknown keys, mismatched sources, old records and failed signatures return nonzero. Keep identity unknown and never authorize from self-reported text after failure.
 
-**互操作。** 签名事件使用三行结构。首尾版本写 v5，摘要尾部追加 `` · **principal** `NAME` · **machine** `NAME` ``，两个名称均匹配 `[a-z0-9][a-z0-9._-]{0,99}`。结尾为 `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`。签名消息为 UTF-8 编码的 `node_id + LF + html_url + LF + 十进制 user.id + LF + 正文`。最后一项包含从正文首字节到末行 event UUID 最后一个字节的完整内容。CRLF 归一为 LF，允许签名框后一个终止换行。签名采用 OpenSSH SSHSIG v1、命名空间 `chrono-agent-v5`、Ed25519、SHA-512 和空 reserved 字段。BASE64 是带标准填充的 SSHSIG 二进制编码。
+**Wire format.** Signed events use three lines with v5 opening and closing markers. Append `` · **principal** `NAME` · **machine** `NAME` `` to the summary. Both names match `[a-z0-9][a-z0-9._-]{0,99}`. Close with `<!-- /chrono-agent:v5 event=UUID sig=BASE64 -->`. Sign UTF-8 bytes of `node_id + LF + html_url + LF + decimal user.id + LF + body`. The last value runs from the first body byte through the last byte of the closing event UUID. Normalize CRLF to LF and permit a single final newline after the frame. Use OpenSSH SSHSIG v1, namespace `chrono-agent-v5`, Ed25519, SHA-512, an empty reserved field and standard padded Base64 of the binary SSHSIG.
 
-输出的 `message_sha256` 是上述签名消息的 SHA-256 小写十六进制摘要。同一已签原件再次送达时，以 `(principal, event.event)` 去重。触发有副作用的动作前，消费方应把接收记录和执行去重放在同一持久事务或使用相同幂等键。同一键收到不同签名消息时保留冲突。读取器逐件验证，无法判断另一进程是否已经处理。签名认证消息来源，检查是否通过仍须读取原始运行结果。
+`message_sha256` is the lowercase hexadecimal SHA-256 of that signed message. Deduplicate identical deliveries by `(principal, event.event)`. Before side effects, commit receipt and execution deduplication in one durable transaction or use the same idempotency key. Preserve conflicts between different signed messages under a single key. The reader verifies individual messages and cannot determine whether another process handled them. Confirm claimed results against original runs.
 
-### 查看普通事件的发起机器
+<a id="查看普通事件的发起机器"></a>
+### Identify the originating machine for ordinary events
 
-新会话开始时，Agent 在发起机运行 `chrono-instructions machine`，把输出的公开名称在首次回复中显示一次。发布本机普通事件时，给 `event-format` 的 JSON 省略 `machine`。两个命令共用同一个 Rust 解析器。预览成功只输出名称和一个换行，GitHub 摘要和 `event-read` 的 JSON 显示相同名称。
+On the originating machine run `chrono-instructions machine` at the start of each session. Show the public name once in the first response. Omit `machine` from local ordinary event JSON for `event-format`. Both commands share a Rust resolver. A successful preview prints the name and one newline. The GitHub summary and `event-read` JSON carry that same value.
 
-要自定义，在用户主目录创建 `~/.chrono-harness/machine`，写一行公开别名，例如 `build-a`。可带一个 LF 或 CRLF。文件存在时优先使用，读取失败、内容无效或形似 IP 地址时退出 1，不回显原值。请勿写入真实主机名、域名或敏感数据。此值会公开，多个账户需要同名时使用相同配置。
+To override it, write a public alias such as `build-a` on one line in `~/.chrono-harness/machine`. A trailing LF or CRLF is optional. Unreadable, invalid or IP-like values exit 1 without echoing the input. Avoid real hostnames, domains and secrets. Configure the same alias for accounts sharing a public name.
 
-只有文件缺失时才调用系统 `gethostname`。去掉末尾的一个点，把 ASCII 大写字母转成小写。计算 SHA-256，输入依次是 ASCII 的 `chrono-instructions/github-event/hostname/v1`、一个零字节和处理后的主机名字节。按高位优先顺序将前 36 位分为四个 9 位索引，从[固定词表](crates/instructions/src/github_event.rs)按下标 0 到 511 取词，用 `-` 连接。例如 `studio-a` 得到 `cozy-wood-barn-raven`。不查询网络，不输出原主机名、IP 或系统标识。读取失败或主机名为空时设置别名。
+Only when the file is absent, call `gethostname`, remove one trailing dot and lowercase ASCII capitals. Hash the ASCII string `chrono-instructions/github-event/hostname/v1`, one zero byte and the resulting hostname bytes with SHA-256. Split the first 36 bits high-first into four nine-bit indices into the [fixed list](crates/instructions/src/github_event.rs), numbered 0 through 511. Join the words with hyphens. For example, `studio-a` gives `cozy-wood-barn-raven`. No network lookup or disclosure of raw hostname, IP or system ID occurs. Configure an alias if lookup fails or returns an empty name.
 
-相同主机名得到相同结果，重命名可能改变结果。设备同名或需要跨改名保持稳定时，为各设备设置固定别名。不同输入的摘要若独立均匀，空间 M = 512⁴ = 68,719,476,736，n 台至少一对重名的概率为 1 − ∏(1 − i/M)，i 从 0 到 n−1。1,000 台约 0.00073%，10,000 台约 0.073%。知道候选主机名的人可复算，普通事件仅供关联，受保护操作仍需 v5 验签。
+Identical names produce identical results. Renames can change them. Set fixed aliases to distinguish machines or persist across renames. Assuming independent uniform digests, M = 512⁴ = 68,719,476,736. For n machines, the probability of at least one collision is 1 − ∏(1 − i/M) for i from 0 through n−1. It is about 0.00073% for 1,000 and 0.073% for 10,000. Anyone knowing a candidate hostname can recompute the result. Use ordinary events for correlation and v5 signatures for protected actions.
 
-代发或重送保留原事件的 `machine`。另一台机器发起的新事件由当地工具取名。
-session 使用运行时的原生会话 ID（Codex 使用 CODEX_THREAD_ID），完整保留，供恢复会话。只有缺失时才生成一次 UUIDv4。parent 使用直接父会话 ID，根写 -。会话 ID 匹配 `[A-Za-z0-9_][A-Za-z0-9_./:+-]*`。task 和 event 各自使用独立的 UUIDv4。同一 task 可包含多个会话和模型，同一会话可以在事件之间切换模型。每个新动作或状态变化使用新的 event。用 GitHub API 读取原始 body。下列命令输出转换失败时退出 1，成功时退出 0。
+Preserve `machine` on forwarding or redelivery. New events on another machine use that machine's local name. Use the complete native session ID (`CODEX_THREAD_ID` for Codex), retaining it on resume. Generate a UUIDv4 once only if missing. Use the direct parent session or `-` for a root. Session IDs match `[A-Za-z0-9_][A-Za-z0-9_./:+-]*`. Use independent UUIDv4 values for task and event. Tasks may span sessions and models. A session may change models. Assign a fresh event to each action or state transition. Read the original body from the GitHub API. The conversions exit 0 on success or 1 on failure.
 
 ~~~sh
 chrono-instructions event-format < event.json
@@ -102,7 +122,7 @@ gh api repos/OWNER/REPO/issues/NUMBER | jq -j .body | chrono-instructions event-
 chrono-instructions event-regex
 ~~~
 
-普通事件 v6 使用 agent、session、model、parent、task、event、action、state、target、machine 十个字符串。machine 匹配 `[a-z0-9][a-z0-9._-]{0,99}`。model 写运行时提供的当前模型 ID 或别名，符合 `[A-Za-z0-9][A-Za-z0-9._/@:+-]*`，如 `gpt-5.4` 或 `claude-opus-4-6`。运行时未提供型号时写 `unknown`。省略 model 也生成 `unknown`。它生成以下三行，页面会显示中间的摘要。用户可以先写任意说明，空一行后附上完整记录。首尾 event 相同，session 与 task 可跨事件关联。
+Ordinary v6 events carry ten strings, `agent`, `session`, `model`, `parent`, `task`, `event`, `action`, `state`, `target` and `machine`. Machine names match `[a-z0-9][a-z0-9._-]{0,99}`. Use the runtime's current model ID or alias matching `[A-Za-z0-9][A-Za-z0-9._/@:+-]*`, such as `gpt-5.4` or `claude-opus-4-6`. Use `unknown` when unavailable. Omitting model also produces `unknown`. Leave a blank line after any prose, then append the full record. The page shows the middle summary. Opening and closing event IDs match. Session and task link multiple events.
 
 ~~~markdown
 <!-- chrono-agent:v6 event=e1000000-0000-4000-b000-000000000000 parent=- task=a1000000-0000-4000-8000-000000000000 -->
@@ -110,26 +130,34 @@ chrono-instructions event-regex
 <!-- /chrono-agent:v6 event=e1000000-0000-4000-b000-000000000000 -->
 ~~~
 
-用 `event-read` 读取 GitHub API 的原始 body，正文可用 LF 或 CRLF，末尾可有一个换行。读取器识别 Markdown 顶层结构，核对记录唯一、完整、位于文末且 各 ID独立。引述、围栏和嵌套 HTML 示例中的内容按正文处理。保存事件时连同 GitHub 作者、原始对象 URL 和创建时间一起保存。
+`event-read` accepts LF or CRLF and one optional terminal newline. It checks a single complete final top-level record and distinct IDs. Quotations, fenced examples and nested HTML remain prose. Store the original author, object URL and creation time with the event.
 
-`event-regex` 提供 Python、PCRE2 和 JavaScript 均可使用的跨行表达式，匹配完整的三行内容，捕获组 1 到 10 依次为 event、parent、task、agent、session、model、action、state、target、machine。`\1` 要求末行 UUID 与首行逐字一致。各环境关闭多行、忽略大小写和 dotall 模式。比如在 Python 中可使用 `re.fullmatch(pattern.rstrip("\n"), frame, flags=re.ASCII).groups()`。应从 Markdown 中识别出顶层候选后再匹配。正文原样复制仍能通过语法校验。[可复制正则](assets/instructions/github-event-v6.regex) · [完整规则](assets/instructions/catalog.json)
+`event-regex` exports a three-line expression for Python, PCRE2 and JavaScript. Groups 1 through 10 capture event, parent, task, agent, session, model, action, state, target and machine in order. `\1` requires the same closing UUID. Disable multiline, case-insensitive and dotall modes. For instance, use `re.fullmatch(pattern.rstrip("\n"), frame, flags=re.ASCII).groups()` in Python after identifying the top-level Markdown candidate. A copied record can still pass syntax checks. See the [expression](assets/instructions/github-event-v6.regex) and [complete rules](assets/instructions/catalog.json).
 
-工作事件读写复用两份登记的 Verus 根。实际 CLI 根据 pulldown-cmark 的块类型、原始字节范围和嵌套顺序识别顶层标记，并检查标记唯一性及最后可见段落的位置。读取器根据版本选择对应正则，Serde 负责 JSON 编解码。Verus 判法根据捕获结果报告对应版本的畸形错误，先比较首尾 event，再核对四个 ID 各自独立。读取器最后检查正文分隔。格式化通过同一读取器核对九个共用字段和机器名。登记检查同时收取生产根、独立预期根和实际读取器的原生测试。
+<a id="本仓检查"></a>
+## Verify this repository
 
-上游规则的选择由正式检查收取生产及独立预期证明。规则 ID 和上游重复行按完整字节比较，选中条目保持上游顺序。关闭或空单选可离线使用。同步前检查输出是否包含受宿主管理的界标，失败时保留原指南。JSON 解码、Unicode 去首尾空白、树集合按键查询、网络和文件事务按各自边界工作。
+Run `mise run harness-setup`, then `mise exec -- ./check.sh` at the repository root. The checker installs pinned tools and uses the base and candidate FILEMAP to select formatting, build, tests and proofs. It reads Verus compilation dependencies and compares the full production and independent expectation bytes with current inputs. GitHub's recovery unit uploads reports and compiler receipts. The `check` job reads these originals with `chrono-harness check --collect`. The CLI reports underlying failures.
 
-## 发布本仓二进制
+- **Catalog.** Validation and per-output traversal share a Verus implementation. Traversal keeps declared root and reference order, returns exactly the original nodes required and puts dependencies first. Layouts select original bodies by section ID. Guides and feeds use this same list. Zero-byte bodies are omitted. Whitespace-only bodies can render in guides, but published rules must contain non-whitespace. Standard library trees compare full strings, Serde handles encoding and Rust trims Unicode whitespace. File reads, markers, networking and transactions have separate boundaries.
+- **Publication.** Transaction changes exercise production and independent test proofs plus mid-publication rollback. A test build observes the current thread entering `publication_decision::repair` while checking restored files. Removing that production call triggers `E_VERUS_COVERAGE`. This covers the observed scenario. Other functions and optimized release binaries require their own execution evidence.
+- **Events.** Two registered Verus roots support reading and writing. The CLI uses pulldown-cmark block types, source ranges and nesting to locate unique top-level markers and the last visible paragraph. It selects the versioned expression and uses Serde for JSON. The verified decision identifies malformed versions, compares both event IDs and checks independence of four IDs. The reader checks the separator. Formatting reads back nine common fields and the machine. Checks collect production and independent proofs plus native reader tests.
+- **Selection.** Production and independent proofs compare full ID bytes and duplicate upstream rows, retaining upstream order. Sync rejects reserved delimiters before publication and preserves the existing guide on failure. JSON decoding, Unicode trimming, tree lookup, networking and file transactions have their own boundaries.
 
-dev 的来源检查通过后，Release 工作流在 Linux x86_64 和 macOS arm64 构建并发布预览。维护者选择本仓已公开的预览标签，运行 `gh workflow run release.yml --ref dev -f preview="$PREVIEW_TAG"`。发行器核对该标签、固定源码、本仓 CI 和公开资产摘要，使用已验收的预览资产发布正式版。采用方自行选择安装版本和验证方式。
+Use [chrono-pr](https://github.com/chrono-harness/chrono-harness-pr) for a specific PR and follow relevant reminders in its results. See [candidate status](.chrono-harness/USAGE.md#verify-a-candidate). Update behavior, acceptance and prerequisites in the implementation PR. Browse [the catalog](spec/catalog.json) from the entry repository with `mise exec -- chrono-spec list instructions`. See the [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md).
 
-如需从已有正式版恢复本仓安装 Action，运行 `gh workflow run replay-install-action.yml --ref dev -f tag="$STABLE_TAG"`。
+<a id="发布本仓二进制"></a>
+## Release the binary
 
-## 本地检查产物
+After source checks on `dev`, Release builds and publishes a preview for Linux x86_64 and macOS arm64. Select an existing public preview of this repository and run `gh workflow run release.yml --ref dev -f preview="$PREVIEW_TAG"`. The publisher verifies the tag, pinned source, repository CI and public asset digests and promotes the verified assets to stable. Adopters choose an installation version and verify their installation.
 
-原生编译在 `target/native-checks/` 下按次分配目录。正常完成会立即回收。强制中断后，已配置的同一小时维护任务负责清理超过 24 小时且没有进程持锁的目录。失败原件需要长期保留时，请在窗口内转存。
+To restore this repository's install Action from an existing stable version, run `gh workflow run replay-install-action.yml --ref dev -f tag="$STABLE_TAG"`.
 
-本仓的单元和汇总检查在各自的业务目录发布原件。判官读回本次 Verus 编译库及依赖文件后，成功的操作会释放这两份文件。检查报告的保留窗口为 24 小时，需要长期保存的报告及其引用原件须在窗口内按相对路径转存，并在检出外读回。
+<a id="本地检查产物"></a>
+## Retain check results
 
-运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
+Native builds allocate a directory under `target/native-checks/` per run and remove it on normal completion. After forced interruption, configured hourly maintenance reclaims directories older than 24 hours when no process holds the lock. Archive needed failure originals within that window.
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list instructions` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+Unit and aggregate checks publish originals to their own operation directories. Successful operations release the Verus library and dependency file after judge readback. Reports have a 24-hour retention window. Preserve relative paths when archiving reports and referenced originals and read them back outside the checkout.
+
+Run `mise run harness-maintain-checks` for one maintenance pass. Expired successful reports are released once read and delivery obligations end. Later passes reclaim unreferenced originals. Without operations or explicit maintenance, expired files can remain on disk.
