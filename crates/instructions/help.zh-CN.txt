@@ -1,0 +1,27 @@
+用法：
+  chrono-instructions machine | event-regex | event-read | event-format
+  chrono-instructions event-format --sign-key KEY --source OBJECT.json
+  chrono-instructions event-read --trust BINDINGS.json
+  chrono-instructions rules --host-root H [--trace [--embedded]]
+  chrono-instructions sync-rules --host-root H
+  chrono-instructions publish-rules [--locale en|zh-CN]
+  chrono-instructions init --host-root H [--methodology M] [--host-context C] [--locale L]
+  chrono-instructions generate --host-root H
+  chrono-instructions --version | --help
+
+设置 CHRONO_INSTRUCTIONS_LOCALE 为 en 或 zh-CN 可选择提示和在线规则的语言。
+未设置时，提示用英文，规则用简体中文。
+运行 machine 预览公开别名。将事件 JSON 传给 event-format，或将 GitHub 原始正文传给
+event-read。签名的 v5 事件使用 GitHub API 原对象和接收方独立登记的公钥。
+
+H 必须是 Unix 上已有的目录。用 rules 查看选择，加 --trace 输出 JSON，
+加 --trace --embedded 离线检查内置目录。sync-rules 刷新受管块。
+publish-rules 导出规则，默认使用 zh-CN。
+
+使用本地目录时，init 默认采用内置规则（zh-CN）和空上下文。--locale 选择新根指南的语言。
+--methodology 原样保留一个文件内容节点，未明确绑定时语言为 und。
+M 和 C 必须是可读的 UTF-8 普通文件。已登记的宿主省略选项就保留原来源，输入冲突时失败。
+编辑登记目录和输出计划后，用 generate 生成根指南、Markdown 和技能。
+保留相对链接 AGENTS.md -> CLAUDE.md。工具不推测宿主，无须检出源码，也不运行判官。
+
+成功退出 0，命令或读写失败退出 1，用法或日志错误退出 2。

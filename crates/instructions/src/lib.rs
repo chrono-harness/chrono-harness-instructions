@@ -819,6 +819,10 @@ pub mod test_support {
         super::publication_decision::observation::observe(operation)
     }
 
+    pub fn dispatch_in(args: &[std::ffi::OsString], locale: &str) -> super::CliOutput {
+        super::dispatch_localized(args, Some(std::ffi::OsStr::new(locale)))
+    }
+
     pub fn publish_catalog(catalog: &[u8], manifest: &[u8]) -> Result<String, String> {
         let catalog = super::catalog::parse(catalog)?;
         let manifest = super::catalog::parse(manifest)?;
@@ -914,6 +918,24 @@ pub struct CliOutput {
 /// Accept OS paths without shell interpolation or UTF-8 conversion of arguments.
 #[cfg(not(verus_keep_ghost))]
 pub fn dispatch(args: &[OsString]) -> CliOutput {
+    dispatch_localized(
+        args,
+        std::env::var_os("CHRONO_INSTRUCTIONS_LOCALE").as_deref(),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
+    let chinese = locale == Some(OsStr::new("zh-CN"));
+    let failure = |code: &str, cause: String, guidance: &str| CliOutput {
+        exit_code: 1,
+        stdout: String::new(),
+        stderr: if chinese {
+            format!("{code}: {guidance}\n{cause}\n")
+        } else {
+            format!("{code}: {cause}\n")
+        },
+    };
     let reply = |exit_code, stdout: String, stderr: String| CliOutput {
         exit_code,
         stdout,
@@ -926,7 +948,19 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
     if let Some(op @ ("machine" | "event-regex" | "event-read" | "event-format")) = single {
         return match github_event::command(op, std::io::stdin().lock()) {
             Ok(output) => reply(0, output, String::new()),
-            Err(error) => reply(1, String::new(), format!("E_GITHUB_EVENT: {error}\n")),
+            Err(error) => failure(
+                "E_GITHUB_EVENT",
+                error,
+                match op {
+                    "machine" => {
+                        "无法取得公开机器名。请核对 ~/.chrono-harness/machine 的单行别名。"
+                    }
+                    "event-read" => {
+                        "无法读取事件。请提供原始正文，签名事件请使用 --trust 和完整原对象。"
+                    }
+                    _ => "无法生成事件。请核对 JSON 字段、各项标识和公开机器名。",
+                },
+            ),
         };
     }
     let signed = match args {
@@ -955,7 +989,11 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
     if let Some(result) = signed {
         return match result {
             Ok(output) => reply(0, format!("{output}\n"), String::new()),
-            Err(error) => reply(1, String::new(), format!("E_GITHUB_EVENT: {error}\n")),
+            Err(error) => failure(
+                "E_GITHUB_EVENT",
+                error,
+                "签名或验签失败。请核对 GitHub 原对象、专用密钥和独立登记的公钥绑定。身份仍为未知。",
+            ),
         };
     }
     let rule_result = match args {
@@ -988,13 +1026,28 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
     if let Some(result) = rule_result {
         return match result {
             Ok(text) => reply(0, text, String::new()),
-            Err(error) => reply(1, String::new(), format!("E_RULES: {error}\n")),
+            Err(error) => failure(
+                "E_RULES",
+                error,
+                match args[0].to_str() {
+                    Some("publish-rules") => "导出失败。请核对内置目录和所选语言 en 或 zh-CN。",
+                    Some("sync-rules") => {
+                        "同步失败。请核对宿主、规则来源和受管块。有本地清单时请用 generate。"
+                    }
+                    _ => "读取失败。请核对宿主的规则选择、来源和语言 en 或 zh-CN。",
+                },
+            ),
         };
     }
     if args.is_empty()
         || (args.len() == 1 && ["help", "--help", "-h"].iter().any(|a| args[0] == *a))
     {
-        return reply(0, "Usage:\n  chrono-instructions machine | event-regex | event-read | event-format\n  chrono-instructions event-format --sign-key KEY --source OBJECT.json\n  chrono-instructions event-read --trust BINDINGS.json\n  chrono-instructions sync-rules --host-root H\n  chrono-instructions rules --host-root H [--trace [--embedded]]\n  chrono-instructions publish-rules [--locale en|zh-CN]\n  chrono-instructions init --host-root H [--methodology M] [--host-context C] [--locale L]\n  chrono-instructions generate --host-root H\nH must be an existing directory. New init adopts embedded atomic rules (zh-CN default) and empty context. --locale binds the fresh root; --methodology retains one opaque file atom (und unless explicitly bound). Registered init retains existing canonical sources for omitted options; explicit differing inputs fail. Optional M/C must be readable UTF-8 regular files. Edit the registered catalog and output plan, then generate root guides, Markdown and skills. AGENTS.md -> CLAUDE.md remains a literal relative alias. Unix only. No host inference or runtime checkout required. Exit 0 complete, 2 usage, 1 generation/IO failure. No judges run.\n".into(), String::new());
+        let help = if chinese {
+            include_str!("../help.zh-CN.txt")
+        } else {
+            include_str!("../help.txt")
+        };
+        return reply(0, help.into(), String::new());
     }
     if args.len() == 1 && args[0] == "--version" {
         return reply(
@@ -1007,7 +1060,12 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
         reply(
             2,
             String::new(),
-            "E_USAGE: use --help; --host-root is required, each option may occur only once and needs a value.\n".into(),
+            if chinese {
+                "E_USAGE: 请用 --help 核对命令和参数顺序。每个选项只能出现一次并须提供值。\n"
+            } else {
+                "E_USAGE: Check the command and option order with --help. Supply each option once with a value.\n"
+            }
+            .into(),
         )
     };
     let is_init = args[0] == "init";
@@ -1056,12 +1114,20 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
     match result {
         Ok(paths) => reply(
             0,
-            format!(
-                "complete: {} file(s) changed; no judges executed\n",
-                paths.len()
-            ),
+            if chinese {
+                format!("已完成。已更改 {} 个文件，未运行判官。\n", paths.len())
+            } else {
+                format!(
+                    "complete: {} file(s) changed; no judges executed\n",
+                    paths.len()
+                )
+            },
             String::new(),
         ),
-        Err(e) => reply(1, String::new(), format!("E_GENERATION: {e}\n")),
+        Err(e) => failure(
+            "E_GENERATION",
+            e,
+            "生成失败。请核对输入、清单和下列路径。如有回滚冲突，先保全原件再重试。",
+        ),
     }
 }

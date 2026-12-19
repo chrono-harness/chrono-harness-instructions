@@ -6,8 +6,8 @@ use vstd::prelude::*;
 
 verus! {
 pub fn release_version_line() -> (value: &'static str)
-    ensures value@ == "chrono-instructions 0.1.23\n"@,
-{ "chrono-instructions 0.1.23\n" }
+    ensures value@ == "chrono-instructions 0.1.24\n"@,
+{ "chrono-instructions 0.1.24\n" }
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -960,6 +960,46 @@ fn replacement_and_rollback_preserve_regular_file_permissions() {
             & 0o777,
         0o640
     );
+}
+
+#[test]
+fn cli_localizes_guidance_without_translating_data_or_changing_status() {
+    let call = |words: &[&str], locale| {
+        let args = words.iter().map(OsString::from).collect::<Vec<_>>();
+        test_support::dispatch_in(&args, locale)
+    };
+    for (locale, heading, hint) in [
+        ("en", "Usage:", "Check the command"),
+        ("zh-CN", "用法：", "请用 --help"),
+    ] {
+        let help = call(&["--help"], locale);
+        assert_eq!(help.exit_code, 0);
+        assert!(help.stdout.starts_with(heading));
+        assert!(help.stdout.contains("CHRONO_INSTRUCTIONS_LOCALE"));
+        let invalid = call(&["generate"], locale);
+        assert_eq!(invalid.exit_code, 2);
+        assert!(invalid.stderr.starts_with("E_USAGE:"));
+        assert!(invalid.stderr.contains(hint));
+    }
+    let bad = call(&["publish-rules", "--locale", "missing"], "zh-CN");
+    assert_eq!(bad.exit_code, 1);
+    assert!(bad.stderr.starts_with("E_RULES: 导出失败"));
+    assert!(bad.stdout.is_empty());
+    let host = Host::new();
+    let root = host.root.to_str().unwrap();
+    let failure = call(&["generate", "--host-root", root], "zh-CN");
+    assert_eq!(failure.exit_code, 1);
+    assert!(failure.stderr.starts_with("E_GENERATION: 生成失败"));
+    assert!(failure.stderr.contains(MANIFEST));
+    let init = call(&["init", "--host-root", root, "--locale", "en"], "zh-CN");
+    assert_eq!(init.exit_code, 0);
+    assert!(init.stdout.contains("未运行判官"));
+    for op in ["--version", "event-regex", "publish-rules"] {
+        let en = call(&[op], "en");
+        let zh = call(&[op], "zh-CN");
+        assert_eq!((en.exit_code, zh.exit_code), (0, 0));
+        assert_eq!(en.stdout, zh.stdout);
+    }
 }
 
 #[test]
