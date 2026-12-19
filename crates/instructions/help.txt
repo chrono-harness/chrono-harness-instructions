@@ -1,0 +1,30 @@
+Usage:
+  chrono-instructions machine | event-regex | event-read | event-format
+  chrono-instructions event-format --sign-key KEY --source OBJECT.json
+  chrono-instructions event-read --trust BINDINGS.json
+  chrono-instructions rules --host-root H [--trace [--embedded]]
+  chrono-instructions sync-rules --host-root H
+  chrono-instructions publish-rules [--locale en|zh-CN]
+  chrono-instructions init --host-root H [--methodology M] [--host-context C] [--locale L]
+  chrono-instructions generate --host-root H
+  chrono-instructions --version | --help
+
+Set CHRONO_INSTRUCTIONS_LOCALE to en or zh-CN for help and live rules.
+Without it, messages use English and rules use Simplified Chinese.
+Run machine to preview the public alias. Pipe event JSON to event-format
+or a raw GitHub body to event-read. For signed v5 events use the original
+GitHub API object and independently registered public keys.
+
+H must be an existing directory on Unix. Run rules to inspect the selection,
+--trace for JSON, or --trace --embedded for the offline catalog. sync-rules
+refreshes the managed block. publish-rules exports a feed (default zh-CN).
+
+For a local catalog, init starts with embedded rules (default zh-CN)
+and empty context. --locale selects the new root language. --methodology
+retains one opaque file atom (und unless explicitly bound). M and C must be
+readable UTF-8 regular files. On a registered host, omit options to keep
+existing sources. Conflicting inputs fail. Edit the registered catalog and
+output plan, then generate root guides, Markdown and skills. Keep the relative
+alias AGENTS.md -> CLAUDE.md. No host inference, runtime checkout or judges.
+
+Exit 0 on success, 1 on command or I/O failure, 2 on usage or logging error.
