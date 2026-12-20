@@ -30,6 +30,13 @@ fn order() -> [Stage; 7] {
     [Compile, Help, Create, Sync, Read, Observe, Copy]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
+    status == if missing { 127u8 } else { 126u8 },
+))]
+fn spawn_error(missing: bool) -> u8 {
+    if missing { 127 } else { 126 }
+}
+
 #[cfg(not(verus_keep_ghost))]
 fn append(base: &OsStr, suffix: &str) -> OsString {
     let mut name = base.to_owned();
@@ -173,11 +180,7 @@ fn main() -> ExitCode {
                 .output()
                 .map_err(|e| {
                     eprintln!("{}: {e}", command.get_program().to_string_lossy());
-                    if e.kind() == std::io::ErrorKind::NotFound {
-                        127u8
-                    } else {
-                        126u8
-                    }
+                    spawn_error(e.kind() == std::io::ErrorKind::NotFound)
                 })?;
             if output.status.success() {
                 Ok(output.stdout)

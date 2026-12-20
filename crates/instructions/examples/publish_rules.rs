@@ -5,6 +5,12 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn current_source(remote: Option<&str>, source: &str) -> (current: bool)
+    ensures current == (remote matches Some(sha) && sha@ == source@),
+{
+    match remote { Some(sha) => sha == source, None => false }
+}
+
 pub enum PublicationBase {
     Stale,
     First,
@@ -52,7 +58,7 @@ mod host {
 
     impl GitResult {
         fn checked(self) -> io::Result<String> {
-            if self.code == 0 {
+            if matches!(staged_change(self.code), Some(false)) {
                 Ok(self.stdout)
             } else {
                 Err(io::Error::other(format!("git exited with {}", self.code)))
@@ -66,7 +72,7 @@ mod host {
         stage: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let dev = git(&["ls-remote", "origin", DEV])?.checked()?;
-        let current = dev.split_ascii_whitespace().next() == Some(source);
+        let current = super::current_source(dev.split_ascii_whitespace().next(), source);
         // A stale event must not depend on the state of the publication branch.
         let published = current
             && !git(&["ls-remote", "--heads", "origin", PUBLISHED])?

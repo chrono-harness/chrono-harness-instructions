@@ -8,6 +8,121 @@ use verus_builtin_macros::verus;
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 verus! {
+pub(crate) fn positions(bytes: &[u8], needle: &[u8]) -> (offsets: Vec<usize>)
+    ensures
+        forall|i:usize| offsets@.contains(i) <==>
+            (needle.len() > 0 && i + needle.len() <= bytes.len()
+             && bytes@.subrange(i as int, i + needle.len()) == needle@),
+        forall|i:int,j:int| 0 <= i < j < offsets.len() ==> offsets@[i] < offsets@[j],
+{
+    let mut offsets = Vec::<usize>::new();
+    if needle.len() == 0 || needle.len() > bytes.len() { return offsets; }
+    let stop = bytes.len() - needle.len() + 1;
+    for index in 0..stop
+        invariant
+            0 < needle.len() <= bytes.len(), stop + needle.len() == bytes.len() + 1,
+            forall|i:usize| offsets@.contains(i) <==> i < index &&
+                bytes@.subrange(i as int, i + needle.len()) == needle@,
+            forall|i:int| 0 <= i < offsets.len() ==> offsets@[i] < index,
+            forall|i:int,j:int| 0 <= i < j < offsets.len() ==> offsets@[i] < offsets@[j],
+    {
+        let ghost old_offsets = offsets@;
+        let found = verified_bytes::equal(&bytes[index..index + needle.len()], needle);
+        if found { offsets.push(index); }
+        assert forall|i:usize| offsets@.contains(i) <==> i < index + 1 &&
+            bytes@.subrange(i as int, i + needle.len()) == needle@ by {
+            assert(old_offsets.contains(i) <==> i < index &&
+                bytes@.subrange(i as int, i + needle.len()) == needle@);
+            if found {
+                if offsets@.contains(i) {
+                    let j = choose|j:int| 0 <= j < offsets.len() && offsets@[j] == i;
+                    if j < old_offsets.len() { assert(old_offsets[j] == i); }
+                    else { assert(i == index); }
+                }
+                if old_offsets.contains(i) {
+                    let j = choose|j:int| 0 <= j < old_offsets.len() && old_offsets[j] == i;
+                    assert(offsets@[j] == i);
+                }
+                if i == index { assert(offsets@[old_offsets.len() as int] == i); }
+            }
+        }
+    }
+    offsets
+}
+
+pub(crate) enum CommandRoute {
+    Event, Verify, Sign, Sync, Publish, Localized, Trace, Embedded, Rules, Help, Version, Init, Generate, Usage,
+}
+
+/// Only option names affect routing. Path arguments can contain non-UTF8 bytes.
+pub(crate) fn route(n: usize, op: &str, flag: &str, third: &str, last: &str) -> (out: CommandRoute)
+    ensures out == (
+        if n == 1 && (op@ == "machine"@ || op@ == "event-regex"@ || op@ == "event-read"@ || op@ == "event-format"@) { CommandRoute::Event }
+        else if n == 3 && op@ == "event-read"@ && flag@ == "--trust"@ { CommandRoute::Verify }
+        else if n == 5 && op@ == "event-format"@ && flag@ == "--sign-key"@ && third@ == "--source"@ { CommandRoute::Sign }
+        else if n == 3 && op@ == "sync-rules"@ && flag@ == "--host-root"@ { CommandRoute::Sync }
+        else if n == 1 && op@ == "publish-rules"@ { CommandRoute::Publish }
+        else if n == 3 && op@ == "publish-rules"@ && flag@ == "--locale"@ { CommandRoute::Localized }
+        else if n == 4 && op@ == "rules"@ && flag@ == "--host-root"@ && third@ == "--trace"@ { CommandRoute::Trace }
+        else if n == 5 && op@ == "rules"@ && flag@ == "--host-root"@ && third@ == "--trace"@ && last@ == "--embedded"@ { CommandRoute::Embedded }
+        else if n == 3 && op@ == "rules"@ && flag@ == "--host-root"@ { CommandRoute::Rules }
+        else if n == 0 || n == 1 && (op@ == "help"@ || op@ == "--help"@ || op@ == "-h"@) { CommandRoute::Help }
+        else if n == 1 && op@ == "--version"@ { CommandRoute::Version }
+        else if op@ == "init"@ { CommandRoute::Init }
+        else if op@ == "generate"@ { CommandRoute::Generate }
+        else { CommandRoute::Usage }
+    ),
+{
+    if n == 1 && (op == "machine" || op == "event-regex" || op == "event-read" || op == "event-format") { CommandRoute::Event }
+    else if n == 3 && op == "event-read" && flag == "--trust" { CommandRoute::Verify }
+    else if n == 5 && op == "event-format" && flag == "--sign-key" && third == "--source" { CommandRoute::Sign }
+    else if n == 3 && op == "sync-rules" && flag == "--host-root" { CommandRoute::Sync }
+    else if n == 1 && op == "publish-rules" { CommandRoute::Publish }
+    else if n == 3 && op == "publish-rules" && flag == "--locale" { CommandRoute::Localized }
+    else if n == 4 && op == "rules" && flag == "--host-root" && third == "--trace" { CommandRoute::Trace }
+    else if n == 5 && op == "rules" && flag == "--host-root" && third == "--trace" && last == "--embedded" { CommandRoute::Embedded }
+    else if n == 3 && op == "rules" && flag == "--host-root" { CommandRoute::Rules }
+    else if n == 0 || n == 1 && (op == "help" || op == "--help" || op == "-h") { CommandRoute::Help }
+    else if n == 1 && op == "--version" { CommandRoute::Version }
+    else if op == "init" { CommandRoute::Init }
+    else if op == "generate" { CommandRoute::Generate }
+    else { CommandRoute::Usage }
+}
+
+pub(crate) enum InitOption { Host, Method, Context, Locale, Invalid }
+
+pub(crate) fn option_kind(init: bool, key: &str) -> (out: InitOption)
+    ensures
+        (out is Host) == (key@ == "--host-root"@),
+        (out is Method) == (init && key@ == "--methodology"@),
+        (out is Context) == (init && key@ == "--host-context"@),
+        (out is Locale) == (init && key@ == "--locale"@),
+{
+    proof {
+        reveal_strlit("--host-root");
+        reveal_strlit("--methodology");
+        reveal_strlit("--host-context");
+        reveal_strlit("--locale");
+    }
+    if key == "--host-root" { InitOption::Host }
+    else if init && key == "--methodology" { InitOption::Method }
+    else if init && key == "--host-context" { InitOption::Context }
+    else if init && key == "--locale" { InitOption::Locale }
+    else { InitOption::Invalid }
+}
+
+pub(crate) fn accept_value(occupied: bool, empty: bool) -> (ok: bool)
+    ensures ok == (!occupied && !empty),
+{ !occupied && !empty }
+
+pub(crate) fn valid_alias(literal: bool, regular: bool) -> (ok: bool)
+    ensures ok == (literal && regular),
+{ literal && regular }
+
+pub(crate) fn from_agents(primary: bool, alternate: bool) -> (use_alternate: bool)
+    ensures use_alternate == (!primary && alternate),
+{ !primary && alternate }
+
 pub(crate) enum PathUse { Allowed, NonCanonical, Reserved, ExternalSource }
 
 /// A registered relative path has only nonempty, named components.
@@ -237,15 +352,6 @@ fn utf8(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::str::from_utf8(bytes)
         .map(|_| ())
         .map_err(|e| error(path, format!("expected UTF-8: {e}")))
-}
-
-#[cfg(not(verus_keep_ghost))]
-fn positions(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
-    bytes
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(|(i, part)| (part == needle).then_some(i))
-        .collect()
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -718,12 +824,13 @@ fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<b
     let alias = metadata(&agents)?.is_some_and(|m| m.file_type().is_symlink());
     let claude_before = regular(&claude)?;
     let agents_before = if alias {
-        if fs::read_link(&agents)
-            .map_err(|e| error(&agents, e))?
-            .as_os_str()
-            != OsStr::new("CLAUDE.md")
-            || claude_before.is_none()
-        {
+        if !valid_alias(
+            fs::read_link(&agents)
+                .map_err(|e| error(&agents, e))?
+                .as_os_str()
+                == OsStr::new("CLAUDE.md"),
+            claude_before.is_some(),
+        ) {
             return Err(error(
                 &agents,
                 "only the relative alias AGENTS.md -> CLAUDE.md with a regular existing target is supported",
@@ -736,7 +843,7 @@ fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<b
     // Sole AGENTS is a donor. For two regular roots, compare prospective bytes,
     // so stale owned blocks do not cause a conflict but different host text does.
     let donor = claude_before.as_ref().or(agents_before.as_ref());
-    let donor_path = if claude_before.is_none() && agents_before.is_some() {
+    let donor_path = if from_agents(claude_before.is_some(), agents_before.is_some()) {
         &agents
     } else {
         &claude
@@ -941,11 +1048,11 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
         stdout,
         stderr,
     };
-    let single = match args {
-        [op] => op.to_str(),
-        _ => None,
-    };
-    if let Some(op @ ("machine" | "event-regex" | "event-read" | "event-format")) = single {
+    use CommandRoute as Cmd;
+    let text = |i: usize| args.get(i).and_then(|v| v.to_str()).unwrap_or_default();
+    let op = text(0);
+    let command = route(args.len(), op, text(1), text(3), text(4));
+    if let Cmd::Event = command {
         return match github_event::command(op, std::io::stdin().lock()) {
             Ok(output) => reply(0, output, String::new()),
             Err(error) => failure(
@@ -963,27 +1070,23 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
-    let signed = match args {
-        [op, flag, trust] if op == "event-read" && flag == "--trust" => Some(
+    let signed = match command {
+        Cmd::Verify => Some(
             std::io::read_to_string(std::io::stdin())
                 .map_err(|e| e.to_string())
                 .and_then(|raw| {
-                    let policy = fs::read_to_string(trust).map_err(|e| e.to_string())?;
+                    let policy = fs::read_to_string(&args[2]).map_err(|e| e.to_string())?;
                     signed_event::verify(&raw, &policy).map_err(|e| e.to_string())
                 }),
         ),
-        [op, flag, key, src, object]
-            if op == "event-format" && flag == "--sign-key" && src == "--source" =>
-        {
-            Some(
-                std::io::read_to_string(std::io::stdin())
-                    .map_err(|e| e.to_string())
-                    .and_then(|raw| {
-                        signed_event::sign_from_file(&raw, Path::new(object), Path::new(key))
-                            .map_err(|e| e.to_string())
-                    }),
-            )
-        }
+        Cmd::Sign => Some(
+            std::io::read_to_string(std::io::stdin())
+                .map_err(|e| e.to_string())
+                .and_then(|raw| {
+                    signed_event::sign_from_file(&raw, Path::new(&args[4]), Path::new(&args[2]))
+                        .map_err(|e| e.to_string())
+                }),
+        ),
         _ => None,
     };
     if let Some(result) = signed {
@@ -996,31 +1099,20 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
-    let rule_result = match args {
-        [op, flag, host] if op == "sync-rules" && flag == "--host-root" => {
-            Some(inherit::sync(Path::new(host), inherit::fetch).map(|_| String::new()))
+    let rule_result = match command {
+        Cmd::Sync => {
+            Some(inherit::sync(Path::new(&args[2]), inherit::fetch).map(|_| String::new()))
         }
-        [op] if op == "publish-rules" => Some(inherit::publish("zh-CN")),
-        [op, flag, locale] if op == "publish-rules" && flag == "--locale" => Some(
-            locale
+        Cmd::Publish => Some(inherit::publish("zh-CN")),
+        Cmd::Localized => Some(
+            args[2]
                 .to_str()
                 .ok_or_else(|| "invalid locale".to_owned())
                 .and_then(inherit::publish),
         ),
-        [op, flag, host, trace] if op == "rules" && flag == "--host-root" && trace == "--trace" => {
-            Some(inherit::trace(Path::new(host), inherit::download))
-        }
-        [op, flag, host, trace, source]
-            if op == "rules"
-                && flag == "--host-root"
-                && trace == "--trace"
-                && source == "--embedded" =>
-        {
-            Some(inherit::trace_embedded(Path::new(host)))
-        }
-        [op, flag, host] if op == "rules" && flag == "--host-root" => {
-            Some(inherit::read(Path::new(host), inherit::fetch))
-        }
+        Cmd::Trace => Some(inherit::trace(Path::new(&args[2]), inherit::download)),
+        Cmd::Embedded => Some(inherit::trace_embedded(Path::new(&args[2]))),
+        Cmd::Rules => Some(inherit::read(Path::new(&args[2]), inherit::fetch)),
         _ => None,
     };
     if let Some(result) = rule_result {
@@ -1039,9 +1131,7 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
-    if args.is_empty()
-        || (args.len() == 1 && ["help", "--help", "-h"].iter().any(|a| args[0] == *a))
-    {
+    if let Cmd::Help = command {
         let help = if chinese {
             include_str!("../help.zh-CN.txt")
         } else {
@@ -1049,7 +1139,7 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
         };
         return reply(0, help.into(), String::new());
     }
-    if args.len() == 1 && args[0] == "--version" {
+    if let Cmd::Version = command {
         return reply(
             0,
             concat!("chrono-instructions ", env!("CARGO_PKG_VERSION"), "\n").into(),
@@ -1068,28 +1158,25 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             .into(),
         )
     };
-    let is_init = args[0] == "init";
-    if !is_init && args[0] != "generate" {
-        return usage();
-    }
+    let is_init = match command {
+        Cmd::Init => true,
+        Cmd::Generate => false,
+        _ => return usage(),
+    };
     let mut host = None;
     let mut method = None;
     let mut context = None;
     let mut locale = None;
     let mut parts = args[1..].chunks_exact(2);
     for pair in &mut parts {
-        let slot = if pair[0] == "--host-root" {
-            &mut host
-        } else if is_init && pair[0] == "--methodology" {
-            &mut method
-        } else if is_init && pair[0] == "--host-context" {
-            &mut context
-        } else if is_init && pair[0] == "--locale" {
-            &mut locale
-        } else {
-            return usage();
+        let slot = match option_kind(is_init, pair[0].to_str().unwrap_or_default()) {
+            InitOption::Host => &mut host,
+            InitOption::Method => &mut method,
+            InitOption::Context => &mut context,
+            InitOption::Locale => &mut locale,
+            InitOption::Invalid => return usage(),
         };
-        if slot.is_some() || pair[1].is_empty() {
+        if !accept_value(slot.is_some(), pair[1].is_empty()) {
             return usage();
         }
         *slot = Some(PathBuf::from(&pair[1]));

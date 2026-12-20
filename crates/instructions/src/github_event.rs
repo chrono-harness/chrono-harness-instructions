@@ -430,14 +430,7 @@ mod origin_machine {
         use std::sync::LazyLock;
         static ADDRESS: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[._-][0-9]+){3}").unwrap());
-        if name.is_empty()
-            || name.len() > 100
-            || !name.as_bytes()[0].is_ascii_alphanumeric()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-            || ADDRESS.is_match(name)
-        {
+        if !crate::event_identity::valid_name(name.as_bytes(), ADDRESS.is_match(name)) {
             return Err(format!("invalid machine name or network address; {HINT}"));
         }
         Ok(())

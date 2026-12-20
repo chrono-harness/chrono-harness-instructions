@@ -5,6 +5,14 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn ready_frame(newline: bool, ack: bool) -> (ok: bool)
+    ensures ok == (newline && ack),
+{ newline && ack }
+
+pub(crate) fn reported(status: Option<i32>) -> (handled: bool)
+    ensures handled == (status == Some(2i32)),
+{ matches!(status, Some(2)) }
+
 /// A completed logging session returns the business code or the owner's failure code.
 pub fn session_exit(business: u8, status: Option<i32>) -> (exit: Option<u8>)
     ensures exit == if status == Some(business as i32) { Some(business) }
@@ -56,9 +64,10 @@ mod native {
         BufReader::new(reader)
             .take(256)
             .read_until(b'\n', &mut line)?;
-        if line.ends_with(b"\n")
-            && serde_json::from_slice::<serde_json::Value>(&line)? == json!({"ready": true})
-        {
+        let newline = line.ends_with(b"\n");
+        let ack = newline
+            && serde_json::from_slice::<serde_json::Value>(&line)? == json!({"ready": true});
+        if super::ready_frame(newline, ack) {
             Ok(())
         } else {
             Err(io::Error::other("chrono-diagnostics did not report ready"))
@@ -105,7 +114,7 @@ mod native {
             drop(input);
             return match wait()? {
                 // The logging owner has already written its startup diagnostic to stderr.
-                Some(2) => Err(StartError::Reported),
+                status if super::reported(status) => Err(StartError::Reported),
                 status => {
                     Err(io::Error::other(format!("chrono-diagnostics {status:?}: {error}")).into())
                 }

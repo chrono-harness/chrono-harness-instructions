@@ -24,6 +24,24 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn staged_limits_and_repair_outcomes() {
+    use policy::transaction::*;
+    let exact = reserve(10, 4, 6);
+    let overflow = reserve(u64::MAX, u64::MAX, 1);
+    let changed = install_mode(true, false, true);
+    let lost = install_mode(false, true, false);
+    let create = install_mode(false, true, true);
+    let keep = undo(false, false, true);
+    let restore = undo(true, true, false);
+    let remove = undo(false, false, false);
+    let prior = prior_state(false, false, true);
+    assert(exact == Some(0u64) && overflow.is_none());
+    assert(changed.is_none() && lost.is_none() && create == Some(false));
+    assert(keep is RetainParent && restore is RenameBackup && remove is RemoveDirectory);
+    assert(!prior);
+}
+
+#[cfg(verus_keep_ghost)]
 fn commit_observation_matches_only_the_complete_original_identity(
     identity: &[u8], other: &[u8], digest: &[u8; 32], changed: &[u8; 32],
 ) {

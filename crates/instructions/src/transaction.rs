@@ -10,6 +10,79 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) enum ReadObject { File, Link, Directory, Reject }
+
+pub(crate) fn read_object(file: bool, links: u64, symlink: bool, directory: bool) -> (op: ReadObject)
+    ensures
+        (op is File) == (file && links == 1),
+        (op is Link) == (!(file && links == 1) && symlink),
+        (op is Directory) == (!(file && links == 1) && !symlink && directory),
+        (op is Reject) == (!(file && links == 1) && !symlink && !directory),
+{
+    if file && links == 1 { ReadObject::File }
+    else if symlink { ReadObject::Link }
+    else if directory { ReadObject::Directory }
+    else { ReadObject::Reject }
+}
+
+pub(crate) fn unchanged_content(before: Option<&[u8]>, after: Option<&[u8]>) -> (same: bool)
+    ensures same == match (before, after) {
+        (Some(a), Some(b)) => a@ == b@,
+        _ => false,
+    },
+{
+    match (before, after) {
+        (Some(a), Some(b)) => verified_bytes::equal(a, b),
+        _ => false,
+    }
+}
+
+pub(crate) fn reserve(left: u64, old: u64, new: u64) -> (out: Option<u64>)
+    ensures match out {
+        Some(rest) => rest + old + new == left,
+        None => old + new > left,
+    },
+{
+    if old > left || new > left - old { None } else { Some(left - old - new) }
+}
+
+pub(crate) fn install_mode(original: bool, unchanged: bool, staged: bool) -> (replace: Option<bool>)
+    ensures replace == if unchanged && staged { Some(original) } else { None },
+{
+    if !unchanged || !staged { None } else { Some(original) }
+}
+
+pub(crate) enum Undo { RetainParent, RenameBackup, RemoveFile, RemoveDirectory }
+
+pub(crate) fn undo(file: bool, backup: bool, pending_child: bool) -> (act: Undo)
+    ensures
+        (act is RetainParent) == (!file && pending_child),
+        (act is RenameBackup) == (backup && (file || !pending_child)),
+        (act is RemoveFile) == (file && !backup),
+        (act is RemoveDirectory) == (!file && !backup && !pending_child),
+{
+    if !file && pending_child { Undo::RetainParent }
+    else if backup { Undo::RenameBackup }
+    else if file { Undo::RemoveFile }
+    else { Undo::RemoveDirectory }
+}
+
+pub(crate) enum Outcome { Published, RolledBack, Preserve }
+
+pub(crate) fn outcome(committed: bool, settled: bool) -> (out: Outcome)
+    ensures (out is Published) == (committed && settled),
+        (out is RolledBack) == (!committed && settled),
+        (out is Preserve) == !settled,
+{
+    if !settled { Outcome::Preserve }
+    else if committed { Outcome::Published }
+    else { Outcome::RolledBack }
+}
+
+pub(crate) fn prior_state(original: bool, backup: bool, matches_backup: bool) -> (before: bool)
+    ensures before == (original || (backup && matches_backup)),
+{ original || (backup && matches_backup) }
+
 pub(crate) fn same_digest(left: Option<&[u8; 32]>, right: Option<&[u8; 32]>) -> (same: bool)
     ensures same == match (left, right) {
         (Some(a), Some(b)) => a@ == b@,
@@ -89,7 +162,13 @@ impl Change {
     }
 
     pub fn unchanged(&self) -> bool {
-        matches!((&self.before, &self.after), (Some(before), After::Regular(after)) if before.bytes == *after)
+        unchanged_content(
+            self.before.as_ref().map(|b| b.bytes.as_slice()),
+            match &self.after {
+                After::Regular(bytes) => Some(bytes.as_slice()),
+                After::RelativeAlias => None,
+            },
+        )
     }
 }
 
@@ -321,22 +400,26 @@ fn observe(path: &Path) -> Result<Option<Object>, String> {
         return Ok(None);
     };
     let id = identity(path)?;
-    let bytes = if meta.is_file() && meta.nlink() == 1 {
-        Some(sha256(&fs::read(path).map_err(|e| super::error(path, e))?))
-    } else if meta.is_symlink() {
-        Some(sha256(
+    let bytes = match read_object(
+        meta.is_file(),
+        meta.nlink(),
+        meta.is_symlink(),
+        meta.is_dir(),
+    ) {
+        ReadObject::File => Some(sha256(&fs::read(path).map_err(|e| super::error(path, e))?)),
+        ReadObject::Link => Some(sha256(
             fs::read_link(path)
                 .map_err(|e| super::error(path, e))?
                 .as_os_str()
                 .as_bytes(),
-        ))
-    } else if meta.is_dir() {
-        None
-    } else {
-        return Err(super::error(
-            path,
-            "unexpected publication object type or hard link",
-        ));
+        )),
+        ReadObject::Directory => None,
+        ReadObject::Reject => {
+            return Err(super::error(
+                path,
+                "unexpected publication object type or hard link",
+            ));
+        }
     };
     if identity(path)? != id
         || (!meta.is_dir()
@@ -407,15 +490,15 @@ fn build_plan(
     let mut parents = BTreeMap::new();
     let mut dir_entries = Vec::new();
     let mut files = Vec::new();
-    let mut total = 0u64;
+    let mut left = byte_limit;
     for change in &changes {
-        total = total.saturating_add(change.before.as_ref().map_or(0, |b| b.bytes.len() as u64));
-        if let After::Regular(bytes) = &change.after {
-            total = total.saturating_add(bytes.len() as u64);
-        }
-    }
-    if total > byte_limit {
-        return Err("instruction staging exceeds declared output byte limit".into());
+        let old = change.before.as_ref().map_or(0, |b| b.bytes.len() as u64);
+        let new = match &change.after {
+            After::Regular(bytes) => bytes.len() as u64,
+            After::RelativeAlias => 0,
+        };
+        left = reserve(left, old, new)
+            .ok_or("instruction staging exceeds declared output byte limit")?;
     }
     for destination in directories.iter().chain(changes.iter().map(|c| &c.path)) {
         for parent in destination.ancestors().skip(1).take_while(|p| *p != root) {
@@ -581,16 +664,19 @@ fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<
             let path = target(root, &entry.target)?;
             check_parents(root, plan, &path)?;
             let staged = directory.join(format!("{prefix}-{i}"));
-            if observe(&path)? != entry.before || observe(&staged)?.as_ref() != Some(&entry.next) {
+            let unchanged = observe(&path)? == entry.before;
+            let staged_matches = unchanged && observe(&staged)?.as_ref() == Some(&entry.next);
+            let Some(replace) = install_mode(entry.before.is_some(), unchanged, staged_matches)
+            else {
                 return Err(super::error(
                     &path,
                     "staging/destination drift; preserve pending state",
                 ));
-            }
+            };
             if prefix == "next" && fault.after == Some(i) {
                 return Err(super::error(&path, "injected publication failure"));
             }
-            if entry.before.is_some() {
+            if replace {
                 fs::rename(&staged, &path).map_err(|e| super::error(&path, e))?;
             } else {
                 publish_entry(&staged, &path)?;
@@ -626,8 +712,11 @@ fn settle_effects(
                 let path = target(root, &entry.target)?;
                 check_parents(root, plan, &path)?;
                 let current = observe(&path)?;
-                let before =
-                    current == entry.before || (entry.backup.is_some() && current == entry.backup);
+                let before = prior_state(
+                    current == entry.before,
+                    entry.backup.is_some(),
+                    current == entry.backup,
+                );
                 let installed = current.as_ref() == Some(&entry.next);
                 if installed && is_file {
                     published.push(path.clone());
@@ -642,20 +731,17 @@ fn settle_effects(
                         if is_file && fault.rollback == Some(i) {
                             return Err("injected rollback failure".into());
                         }
-                        if !is_file
-                            && unrestored
-                                .iter()
-                                .any(|unrestored: &PathBuf| unrestored.starts_with(&path))
-                        {
-                            return Ok(());
+                        match undo(
+                            is_file,
+                            entry.backup.is_some(),
+                            !is_file && unrestored.iter().any(|p: &PathBuf| p.starts_with(&path)),
+                        ) {
+                            Undo::RetainParent => return Ok(()),
+                            Undo::RenameBackup => fs::rename(&backup, &path),
+                            Undo::RemoveFile => fs::remove_file(&path),
+                            Undo::RemoveDirectory => fs::remove_dir(&path),
                         }
-                        if entry.backup.is_some() {
-                            fs::rename(&backup, &path).map_err(|e| super::error(&path, e))?;
-                        } else if is_file {
-                            fs::remove_file(&path).map_err(|e| super::error(&path, e))?;
-                        } else {
-                            fs::remove_dir(&path).map_err(|e| super::error(&path, e))?;
-                        }
+                        .map_err(|e| super::error(&path, e))?;
                         sync(path.parent().unwrap())?;
                         sync(directory)?;
                         fault.at(&format!(
@@ -727,24 +813,26 @@ pub(super) fn run(
     )?;
     fault.at("prepared")?;
     let publication = install(&root, &plan, stage.path(), &fault);
-    if let Err(err) = publication {
-        return match settle_effects(&root, stage.path(), &plan, false, &fault) {
-            Ok(published) => Err(format!("{err}; published={published:?}; unrestored=[]")),
-            Err(repair) => {
-                let retained = stage.keep();
-                Err(format!(
-                    "{err}; {repair}; original staging retained at {}",
-                    retained.display()
-                ))
-            }
-        };
-    }
-    if let Err(reason) = settle_effects(&root, stage.path(), &plan, true, &fault) {
-        let retained = stage.keep();
-        return Err(format!(
-            "{reason}; original staging retained at {}",
-            retained.display()
-        ));
+    let settlement = settle_effects(&root, stage.path(), &plan, publication.is_ok(), &fault);
+    match outcome(publication.is_ok(), settlement.is_ok()) {
+        Outcome::Published => {}
+        Outcome::RolledBack => {
+            let err = publication.unwrap_err();
+            let published = settlement.unwrap();
+            return Err(format!("{err}; published={published:?}; unrestored=[]"));
+        }
+        Outcome::Preserve => {
+            let retained = stage.keep();
+            let prefix = publication
+                .err()
+                .map(|e| format!("{e}; "))
+                .unwrap_or_default();
+            let reason = settlement.unwrap_err();
+            return Err(format!(
+                "{prefix}{reason}; original staging retained at {}",
+                retained.display()
+            ));
+        }
     }
     stage
         .close()

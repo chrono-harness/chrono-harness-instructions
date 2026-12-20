@@ -5,6 +5,26 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn guide_state(unchanged: bool) -> (state: &'static str)
+    ensures state@ == if unchanged { "current"@ } else { "stale"@ },
+{ if unchanged { "current" } else { "stale" } }
+
+pub fn feed_locale(value: Option<&str>) -> (out: Option<(&'static str, &'static str)>)
+    ensures match out {
+        Some((language, file)) =>
+            ((value matches Some(v) && v@ == "en"@) && language@ == "en"@ && file@ == "rules.en.json"@)
+            || ((value.is_none() || (value matches Some(v) && v@ == "zh-CN"@)) && language@ == "zh-CN"@ && file@ == "rules.json"@),
+        None => value matches Some(v) && v@ != "en"@ && v@ != "zh-CN"@,
+    },
+{
+    match value {
+        None => Some(("zh-CN", "rules.json")),
+        Some(s) => if s == "en" { Some(("en", "rules.en.json")) }
+            else if s == "zh-CN" { Some(("zh-CN", "rules.json")) }
+            else { None },
+    }
+}
+
 pub const LF: u8 = 10;
 pub const HASH: u8 = 35;
 pub const SPACE: u8 = 32;
@@ -303,11 +323,7 @@ fn trace_from(
             super::positions(bytes, super::END).first(),
         ) {
             (Some(start), Some(end)) => {
-                state = if guide.unchanged() {
-                    "current"
-                } else {
-                    "stale"
-                };
+                state = guide_state(guide.unchanged());
                 ranges.extend([[0, *start], [end + super::END.len(), bytes.len()]]);
             }
             _ => ranges.push([0, bytes.len()]),
@@ -367,11 +383,13 @@ pub(super) fn fetch() -> Result<Vec<u8>, String> {
 
 #[cfg(not(verus_keep_ghost))]
 fn endpoint() -> Result<(&'static str, &'static str), String> {
-    match std::env::var("CHRONO_INSTRUCTIONS_LOCALE").as_deref() {
-        Ok("en") => Ok(("en", "rules.en.json")),
-        Ok("zh-CN") | Err(std::env::VarError::NotPresent) => Ok(("zh-CN", "rules.json")),
-        _ => Err("CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into()),
+    let value = std::env::var("CHRONO_INSTRUCTIONS_LOCALE");
+    match value.as_deref() {
+        Ok(s) => feed_locale(Some(s)),
+        Err(std::env::VarError::NotPresent) => feed_locale(None),
+        Err(_) => None,
     }
+    .ok_or_else(|| "CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into())
 }
 
 #[cfg(not(verus_keep_ghost))]

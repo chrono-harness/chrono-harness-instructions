@@ -27,6 +27,22 @@ use policy::signed_event;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn signed_admission_boundaries() {
+    use policy::signed_event::*;
+    let empty = policy::valid_name(&[], false);
+    let dotted = policy::valid_name(&[46u8, 97], false);
+    let address = policy::valid_name(&[97u8], true);
+    let alias = policy::valid_name(&[97u8, 45, 50], false);
+    let old = envelope(true, 2, 0, true);
+    let tail = envelope(false, 1, 0, true);
+    let exact = envelope(true, 1, 0, true);
+    let duplicate = binding_allowed(true, false, true);
+    let zero = object_allowed(0, &[65u8], &[65u8], true);
+    assert(!empty && !dotted && !address && alias);
+    assert(!old && !tail && exact && !duplicate && !zero);
+}
+
+#[cfg(verus_keep_ghost)]
 fn protected_binding_requires_both_names(p: &[u8], m: &[u8], other_p: &[u8], other_m: &[u8])
     requires p@ != other_p@, m@ != other_m@,
 {

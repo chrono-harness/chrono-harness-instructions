@@ -9,6 +9,50 @@ use vstd::utf8::encode_utf8;
 use vstd::std_specs::btree::{btree_map_inv, btree_set_inv};
 
 verus! {
+pub open spec fn id_byte(b: u8) -> bool {
+    48 <= b <= 57 || 65 <= b <= 90 || 97 <= b <= 122 || b == 45 || b == 46 || b == 95
+}
+
+pub(crate) fn valid_id(bytes: &[u8]) -> (ok: bool)
+    ensures ok == (bytes.len() > 0 && forall|i:int| 0 <= i < bytes.len() ==> id_byte(#[trigger] bytes@[i])),
+{
+    for i in 0..bytes.len()
+        invariant forall|j:int| 0 <= j < i ==> id_byte(#[trigger] bytes@[j]),
+    {
+        let b = bytes[i];
+        if !(b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+             || b == 45 || b == 46 || b == 95) {
+            assert(!id_byte(bytes@[i as int]));
+            return false;
+        }
+    }
+    bytes.len() != 0
+}
+
+pub(crate) fn line_allowed(empty: bool, control: bool) -> (ok: bool)
+    ensures ok == (!empty && !control),
+{ !empty && !control }
+
+pub(crate) fn owned_projection(begin: bool, end: bool, count: usize) -> (ok: bool)
+    ensures ok == (begin && end && count == 2),
+{ begin && end && count == 2 }
+
+pub(crate) fn layout_allowed(fresh: bool, sections: usize) -> (out: Result<(), &'static str>)
+    ensures match out {
+        Ok(()) => fresh && sections > 0,
+        Err(message) => (!fresh && message@ == "duplicate layout"@)
+            || (fresh && sections == 0 && message@ == "no sections"@),
+    },
+{
+    if !fresh { Err("duplicate layout") }
+    else if sections == 0 { Err("no sections") }
+    else { Ok(()) }
+}
+
+pub(crate) fn skill_path(filename: bool, parent: bool) -> (ok: bool)
+    ensures ok == (filename && parent),
+{ filename && parent }
+
 
 // Indexes compare their keys by text. The selected values preserve the entire original atom or body.
 #[cfg(verus_keep_ghost)]
@@ -681,11 +725,7 @@ pub(super) fn bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
 }
 #[cfg(not(verus_keep_ghost))]
 fn identity(s: &str) -> Result<(), String> {
-    if s.is_empty()
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-    {
+    if !valid_id(s.as_bytes()) {
         return Err(format!(
             "invalid identity {s:?}; use ASCII letters, digits, '.', '_' or '-'"
         ));
@@ -694,14 +734,15 @@ fn identity(s: &str) -> Result<(), String> {
 }
 #[cfg(not(verus_keep_ghost))]
 fn single_line(s: &str) -> bool {
-    !s.trim().is_empty()
-        && !s
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    line_allowed(
+        s.trim().is_empty(),
+        s.chars()
+            .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')),
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 pub(super) fn content_valid(s: &str) -> Result<(), String> {
-    if s.contains("<!-- chrono-instructions") {
+    if !crate::rule_selection::safe_projection(s.as_bytes(), b"<!-- chrono-instructions") {
         return Err("content contains reserved marker prefix <!-- chrono-instructions".into());
     }
     Ok(())
@@ -774,13 +815,13 @@ impl Manifest {
                         .validate()
                         .map_err(|e| format!("output {}: {e}", output.id))?;
                     let path = Path::new(&output.path);
-                    if path.file_name().and_then(|s| s.to_str()) != Some("SKILL.md")
-                        || path
-                            .parent()
+                    if !skill_path(
+                        path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md"),
+                        path.parent()
                             .and_then(|p| p.file_name())
                             .and_then(|s| s.to_str())
-                            != Some(&skill.name)
-                    {
+                            == Some(&skill.name),
+                    ) {
                         return Err(format!(
                             "output {}: skill path must end in {}/SKILL.md",
                             output.id, skill.name
@@ -859,12 +900,15 @@ impl Catalog {
         let mut layouts = BTreeSet::new();
         for layout in &self.layouts {
             identity(&layout.id)?;
-            if !layouts.insert(&layout.id) {
-                return Err(format!("duplicate layout {}", layout.id));
-            }
-            if layout.sections.is_empty() {
-                return Err(format!("layout {}: no sections", layout.id));
-            }
+            layout_allowed(layouts.insert(&layout.id), layout.sections.len()).map_err(
+                |reason| {
+                    if reason == "duplicate layout" {
+                        format!("{reason} {}", layout.id)
+                    } else {
+                        format!("layout {}: {reason}", layout.id)
+                    }
+                },
+            )?;
             let mut previous_depth = 0;
             let mut placed = BTreeSet::new();
             for (index, section) in layout.sections.iter().enumerate() {
@@ -1105,10 +1149,11 @@ impl Output {
         } else {
             text
         };
-        if !body.starts_with(&format!("{}\n", self.marker("begin")))
-            || !body.ends_with(&format!("\n{}\n", self.marker("end")))
-            || text.matches("<!-- chrono-instructions").count() != 2
-        {
+        if !owned_projection(
+            body.starts_with(&format!("{}\n", self.marker("begin"))),
+            body.ends_with(&format!("\n{}\n", self.marker("end"))),
+            text.matches("<!-- chrono-instructions").count(),
+        ) {
             return Err(failure());
         }
         Ok(())

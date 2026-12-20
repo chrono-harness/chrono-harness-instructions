@@ -26,7 +26,7 @@ pub mod runtime_log;
 pub(crate) mod observation {
     use std::cell::Cell;
 
-    thread_local! {
+    ::std::thread_local! {
         static CALLED: Cell<bool> = const { Cell::new(false) };
     }
 
