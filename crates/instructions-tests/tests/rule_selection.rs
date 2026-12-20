@@ -129,6 +129,8 @@ fn catalog_and_option_boundaries() {
     let target_missing = valid_alias(true, false);
     let disabled = option_kind(false, "--methodology");
     let enabled = option_kind(true, "--methodology");
+    let overlap = distinct_sources(&[1u8], &[2u8], &[1u8]);
+    assert(!overlap);
     assert(!bad && ok && !duplicate && !ambiguous && !target_missing);
     assert(disabled is Invalid && enabled is Method);
 }

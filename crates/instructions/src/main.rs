@@ -30,6 +30,7 @@ use std::process::ExitCode;
 mod log;
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8e54de9d7c318c578360be1f4f7dc2870528986c2fea0f4721a6b87641558af5 Read OS arguments and deliver command and logging diagnostics through stream_result.
 fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let (result, session) = match log::run(&args) {

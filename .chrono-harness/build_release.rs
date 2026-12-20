@@ -38,6 +38,7 @@ fn spawn_error(missing: bool) -> u8 {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 578fc465a13bb5576117146593127aa9177ec317f84bd6419488490bf66fce3e Append to the platform's non-UTF8 OsString.
 fn append(base: &OsStr, suffix: &str) -> OsString {
     let mut name = base.to_owned();
     name.push(suffix);
@@ -45,6 +46,7 @@ fn append(base: &OsStr, suffix: &str) -> OsString {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9f74c94bdeef0a2b601eac13ec73e2e161354b13e78c653fad0701ba30d8c804 Execute the verified stage order through Command and filesystem operations.
 pub fn build(
     entry: &OsStr,
     platform: &OsStr,
@@ -160,6 +162,7 @@ pub fn build(
 
 #[cfg(not(verus_keep_ghost))]
 #[allow(dead_code)]
+// verus-boundary dd50d0f411b1dc244be277c48866da0822a9038e548aeea4be9ca565e2bf1388 Read environment and process observations, applying spawn_error on launch failures.
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     let result = build(

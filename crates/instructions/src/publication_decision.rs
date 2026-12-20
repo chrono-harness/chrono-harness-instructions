@@ -30,10 +30,12 @@ pub(crate) mod observation {
         static CALLED: Cell<bool> = const { Cell::new(false) };
     }
 
+    // verus-boundary cff3f8746f4c5fa70d72d7ae21bbf5f10e4663def02ca00c907a9ad6d4b1db2b Record invocation in the test-only thread-local Cell.
     pub(super) fn mark() {
         CALLED.set(true);
     }
 
+    // verus-boundary 76752c7b4041e4d2b423570d367e40db9bd02608e8e71fab6b201390b91d6c1c Wrap the test callback and read its thread-local observation.
     pub(crate) fn observe<T>(operation: impl FnOnce() -> T) -> (T, bool) {
         CALLED.set(false);
         let value = operation();

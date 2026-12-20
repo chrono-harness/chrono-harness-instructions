@@ -38,6 +38,11 @@ fn signed_admission_boundaries() {
     let exact = envelope(true, 1, 0, true);
     let duplicate = binding_allowed(true, false, true);
     let zero = object_allowed(0, &[65u8], &[65u8], true);
+    let protected = policy::layout::frame_reader(true, false, false);
+    let regular = policy::layout::frame_reader(false, false, true);
+    let mismatch = policy::layout::round_trip("a", Some("other"), true);
+    proof { reveal_strlit("a"); reveal_strlit("other"); }
+    assert(protected is Protected && regular is Sixth && !mismatch);
     assert(!empty && !dotted && !address && alias);
     assert(!old && !tail && exact && !duplicate && !zero);
 }

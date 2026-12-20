@@ -142,6 +142,7 @@ pub(super) enum After {
 
 #[cfg(not(verus_keep_ghost))]
 impl Change {
+    // verus-boundary 1ea5dc08e309906954c5cccc33960d9723871056037ca84cc6686fa98976bed3 Build a native PathBuf change retaining the observed OS permissions.
     pub fn new(path: PathBuf, before: Option<Snapshot>, after: Vec<u8>) -> Self {
         let permissions = before.as_ref().map(|s| s.permissions.clone());
         Self {
@@ -152,6 +153,7 @@ impl Change {
         }
     }
 
+    // verus-boundary f222efbd2873cc26e01d6af91ae5dbcc2ff57ae93096bda60e44737f4e755059 Construct a native relative symlink change without file permissions.
     pub fn alias(path: PathBuf, before: Option<Snapshot>) -> Self {
         Self {
             path,
@@ -161,6 +163,7 @@ impl Change {
         }
     }
 
+    // verus-boundary 1f58fa27ed8914e16b3c5ce0aeadeff75d1cdf25b2fb924f8ce2809f715dba5c Pass borrowed filesystem snapshot bytes to unchanged_content.
     pub fn unchanged(&self) -> bool {
         unchanged_content(
             self.before.as_ref().map(|b| b.bytes.as_slice()),
@@ -189,11 +192,13 @@ use std::os::unix::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 763fcf07c05319c0dc4d0b7d9e1db49aad73889ad9af1d1f80b887321e627c7b Hash retained file contents using the SHA-256 library.
 pub(super) fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e47bb671165807cf98577bd0d6216aca70969675c9555158c5822db6f29ab90d Format the filesystem device, inode and type observed without following symlinks.
 pub(super) fn identity(path: &Path) -> Result<String, String> {
     let meta = fs::symlink_metadata(path).map_err(|err| super::error(path, err))?;
     Ok(format!(
@@ -205,6 +210,7 @@ pub(super) fn identity(path: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0f864b2fcaaeae75aa12925791177bafb26c8eaba8230530c71eb792304df3eb Publish through rustix renameat_with with NOREPLACE.
 fn publish_entry(source: &Path, target: &Path) -> Result<(), String> {
     renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE)
         .map_err(|err| super::error(target, err))
@@ -221,6 +227,7 @@ pub(super) struct Fault {
 
 #[cfg(not(verus_keep_ghost))]
 impl Fault {
+    // verus-boundary 0dc2fede65fadaf90677860de6df83d74237a87c112985d3e1d249128635aeab Invoke a fault-injection hook and render the test diagnostic.
     fn at(&self, point: &str) -> Result<(), String> {
         if let Some(hook) = self.checkpoint {
             hook(point);
@@ -251,6 +258,7 @@ pub(super) struct Bindings {
 
 #[cfg(not(verus_keep_ghost))]
 impl Bindings {
+    // verus-boundary c775db7652ef7e074b483adc2e9ef959f5bfcdbc06a244c8ffc741f0b9704183 Insert the absent file observation into the native path bindings.
     pub(super) fn require_absent(&mut self, path: &str) {
         self.unchanged.insert(path.to_owned(), None);
     }
@@ -266,6 +274,7 @@ pub(super) struct ExternalInput {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7455d7a162a263db3c19a71350d25bf859c475a3a78c158ecf72fd0c811f0866 Canonicalize a supplied OS path and retain its bytes and metadata across the read.
 pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), String> {
     let requested = if path.is_absolute() {
         path.to_path_buf()
@@ -297,6 +306,7 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 68040468603255c68cbc5eaf1d0b248e59501fba707219cc79707e713c21c643 Read registered files, outputs and symlinks for same_digest and Object equality.
 pub(super) fn bind_inputs(
     root: &Path,
     inputs: BTreeMap<String, [u8; 32]>,
@@ -368,6 +378,7 @@ struct Object {
 
 #[cfg(not(verus_keep_ghost))]
 impl PartialEq for Object {
+    // verus-boundary fb5303a36c5926601aba04501624e4bb151e2d1c9c9105d194620e85b3098f33 Delegate native object equality to same_observation.
     fn eq(&self, other: &Self) -> bool {
         same_observation(
             (self.identity.as_bytes(), self.mode, self.bytes.as_ref()),
@@ -377,11 +388,13 @@ impl PartialEq for Object {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary adc5d0c3c09060e3dc97dc0abaddfdd214c44c012a50ed492baea09e68d94c09 Read Unix permission bits from Metadata.
 fn mode(meta: &fs::Metadata) -> u32 {
     meta.mode() & 0o777
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ac71d36d1d7c9c7a4e6f4525f5a6f955458f23e121c619be3dd763dee4c10c8c Read the filesystem timestamps, size, mode and link count for change detection.
 fn stamp(meta: &fs::Metadata) -> (u64, i64, i64, i64, i64, u32, u64) {
     (
         meta.len(),
@@ -395,6 +408,7 @@ fn stamp(meta: &fs::Metadata) -> (u64, i64, i64, i64, i64, u32, u64) {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4ff8b217e3ad652fdc019f986d3e54686b6a05b8028463201268cf00181280c9 Read the object selected by read_object and retain its identity and digest.
 fn observe(path: &Path) -> Result<Option<Object>, String> {
     let Some(meta) = super::metadata(path)? else {
         return Ok(None);
@@ -438,6 +452,7 @@ fn observe(path: &Path) -> Result<Option<Object>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ebfc2b1e3b850dee8b9a59e416beb3ec9dfd88f7af2a01779d2425715bda034f Synchronize an open filesystem handle.
 fn sync(path: &Path) -> Result<(), String> {
     fs::File::open(path)
         .and_then(|f| f.sync_all())
@@ -445,6 +460,7 @@ fn sync(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a3273174e3e4b51bce6ce9fcf7669c3153ec5673e7634e54fc4764d16720105f Create and flush a staged file with its registered Unix permissions.
 fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
     let mut f = fs::OpenOptions::new()
         .write(true)
@@ -459,6 +475,7 @@ fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f54f22c89ad79c6a6214605d0a5146900b8bf5b533f6a859f86ed581cfa5122e Strip the filesystem host prefix and encode its relative path.
 fn relative(root: &Path, path: &Path) -> Result<String, String> {
     let name = path
         .strip_prefix(root)
@@ -470,6 +487,7 @@ fn relative(root: &Path, path: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0297895e1b138c945aaa9f1b6af95d495a857a64b31721fa3fc6e710684528e5 Resolve the bound path beneath the filesystem root.
 fn target(root: &Path, name: &str) -> Result<PathBuf, String> {
     super::relative(name, false)?;
     let path = root.join(name);
@@ -478,6 +496,7 @@ fn target(root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 144024a2e3cf4901bb8ba6c49c58386afc9084d09485499636ab71b417ed69c0 Create staged objects and backups after reserve admits all byte observations.
 fn build_plan(
     root: &Path,
     directory: &Path,
@@ -577,6 +596,7 @@ fn build_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 94333dfedba6942b26b5a8bc2154f5afb80147ccadbfa13dbcb079dc19beeca6 Reopen the host and ancestor paths and compare observed filesystem identities.
 fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
     if identity(root)? != plan.host {
         return Err("publication host identity changed; preserve state".into());
@@ -611,6 +631,7 @@ fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e11ff43562dd7da8bd13e0b8db8bfcd5f4dac898ac0db24326a8de185d7c3c98 Read retained path bindings and compare digests and external same_observation evidence.
 fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
     for (name, expected) in &bindings.inputs {
         let path = target(root, name)?;
@@ -657,6 +678,7 @@ fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 84edc44383151a1d1963d5f49092356ed69b69107c4ef17ed7c8e8bb494b6143 Apply the install_mode decision through exclusive or replacing filesystem operations.
 fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<(), String> {
     check_bindings(root, &plan.bindings)?;
     for (entries, prefix) in [(&plan.directories, "dir"), (&plan.files, "next")] {
@@ -694,6 +716,7 @@ fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 51f9bad830b0948774c1da5f17f766e9a91c70e4475580d0527fd4c38c102653 Observe files and backups and execute the prior_state, repair and undo decisions through OS calls.
 fn settle_effects(
     root: &Path,
     directory: &Path,
@@ -777,12 +800,14 @@ struct HostLock(fs::File);
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for HostLock {
+    // verus-boundary b6a70c3fbb94dde0c9b04233c22aed5f7e6fd512537bf835cc704c1f238976bb Release the advisory lock when the native file handle drops.
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4de432156988e1a95cb179ba522251ae5c824268a063a332394ce4301fc893a1 Lock the host, allocate the staging directory and publish or retain it according to outcome.
 pub(super) fn run(
     host: &Path,
     fault: Fault,

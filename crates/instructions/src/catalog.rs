@@ -634,6 +634,7 @@ pub(super) enum Format {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Format {
+    // verus-boundary 7e3fb9cefe087e9aa615e9ded8a7ad53e5dcd9d0f439902626b3b0635373e43a Encode the Serde format name for the output marker.
     fn label(self) -> &'static str {
         match self {
             Self::RootGuide => "root-guide",
@@ -714,16 +715,19 @@ pub(super) enum Content {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4f255e27e27034c5ce666756646a967b04d0d2e84471d811db236f6817ac5f4c Deserialize generic host values through Serde.
 pub(super) fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     serde_json::from_slice(bytes).map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d0fabcc448cd96f46322d9dc87fb8c37ce1c0aea4a17b2d15a957000f1b39c60 Serialize a host value with the catalog's JSON formatting.
 pub(super) fn bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     let mut result = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
     result.push(b'\n');
     Ok(result)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 46eadd57ccb5b979a698780467ed5bbcb2bc6a7ca1758267989893fc81868838 Map valid_id to a formatted host error.
 fn identity(s: &str) -> Result<(), String> {
     if !valid_id(s.as_bytes()) {
         return Err(format!(
@@ -733,6 +737,7 @@ fn identity(s: &str) -> Result<(), String> {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8762c48cdde284963d4c2fc0e617ab8dec95364092cda4d6b643ee487162d9d8 Pass Unicode whitespace, control and separator observations to line_allowed.
 fn single_line(s: &str) -> bool {
     line_allowed(
         s.trim().is_empty(),
@@ -741,6 +746,7 @@ fn single_line(s: &str) -> bool {
     )
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7407fc44bb8dfc2e72d93c85b4349ee579a9e4864bf88b350b5e0f25d0e7392f Convert safe_projection rejection into a reserved-marker diagnostic.
 pub(super) fn content_valid(s: &str) -> Result<(), String> {
     if !crate::rule_selection::safe_projection(s.as_bytes(), b"<!-- chrono-instructions") {
         return Err("content contains reserved marker prefix <!-- chrono-instructions".into());
@@ -749,6 +755,7 @@ pub(super) fn content_valid(s: &str) -> Result<(), String> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Skill {
+    // verus-boundary a1c5962f73733ec36b44013764e2fdded187c315ea2bd4189c4e0dc7f2465bdb Observe Unicode text and map skill_name and skill_description failures to diagnostics.
     fn validate(&self) -> Result<(), String> {
         let name = &self.name;
         if !skill_name(name.as_bytes()) {
@@ -763,6 +770,7 @@ impl Skill {
         }
         Ok(())
     }
+    // verus-boundary 54ddca986fcbf4fab263902f63dd668784b77612d7d49c3806aa84f9b5424e79 Encode skill metadata as JSON-quoted YAML scalars.
     fn header(&self) -> String {
         // JSON quoted strings are YAML double-quoted scalars. Controls are rejected.
         format!(
@@ -774,6 +782,7 @@ impl Skill {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Manifest {
+    // verus-boundary 0e3dd56754ac71516f455ab213ab0b20f42bd3ffcb6e7004f51565b2a39bd316 Read Serde output records for manifest_schema, output, skill_path, root_output and finish_roots.
     pub fn validate(&self) -> Result<(), String> {
         if !manifest_schema(
             self.schema_version,
@@ -846,6 +855,7 @@ impl Manifest {
         }
         catalog_admission::finish_roots(roots).map_err(str::to_owned)
     }
+    // verus-boundary 9999be70f8fc2662d3c859b589daadacb727a2fab103f077be6498edf2a40495 Borrow the root record from a validated host manifest.
     pub fn root(&self) -> &Output {
         self.outputs
             .iter()
@@ -855,6 +865,7 @@ impl Manifest {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Catalog {
+    // verus-boundary 3ddfd4560f6ad5feb4de3504ba53c56d433eefd31274477dab7644c7e3e0e093 Traverse Serde rows using locale, variant, register_atom, walk, layout_allowed and section_depth.
     pub fn validate(&self) -> Result<(), String> {
         if !catalog_schema(self.schema_version) {
             return Err("unsupported catalog schema_version (expected 1)".into());
@@ -948,6 +959,7 @@ impl Catalog {
         }
         Ok(())
     }
+    // verus-boundary 736ea96bc412ce101550bdf4a20bf3843aeba5426397b15c432a8c2caab1b8d0 Borrow declared filesystem paths from Serde file variants.
     pub fn file_inputs(&self) -> Vec<&str> {
         self.atoms
             .iter()
@@ -958,6 +970,7 @@ impl Catalog {
             })
             .collect()
     }
+    // verus-boundary af939086e12ed84c50e512420556062fe61ad5e761bde9b63be4a3f0382d895e Load selected UTF-8 bodies and render Markdown using walk, record_body, layout_for and place_section.
     pub fn compose<'a>(
         &'a self,
         output: &'a Output,
@@ -1075,6 +1088,7 @@ pub(super) struct Composition<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl WalkError<'_> {
+    // verus-boundary 4070d7707534e32b5dc5829f037eb6ba572614576ed7a66d8282de92e0da5f96 Render a dependency walk failure as its path diagnostic.
     fn diagnostic(self) -> String {
         match self {
             Self::Cycle(id, path) => {
@@ -1094,6 +1108,7 @@ impl WalkError<'_> {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Output {
+    // verus-boundary 22141f9aa1ce73ae609285a25866d0623f9f20bd820b85d83a940fc932ea3ccb Format the owned output marker using registered fields.
     fn marker(&self, edge: &str) -> String {
         format!(
             "<!-- chrono-instructions:output producer=chrono-instructions id={} format={} {edge} -->",
@@ -1101,12 +1116,14 @@ impl Output {
             self.format.label()
         )
     }
+    // verus-boundary 78d5b18941d7dd11309f74a1efed858a5ae5da31c85f3a18d9b64198f908d70b Format optional Markdown title and body.
     pub fn title_body(&self, body: &str) -> String {
         match &self.title {
             Some(title) => format!("# {title}\n\n{body}"),
             None => body.into(),
         }
     }
+    // verus-boundary 6d1c22cf858b989a8c2040ce33e08b83a82523c3a3bf9194ae842158295e626b Assemble UTF-8 projection bytes including the optional YAML header.
     pub fn projection(&self, notice: &str, body: &str) -> Vec<u8> {
         format!(
             "{}{}\n{}\n\n{}\n{}\n",
@@ -1118,6 +1135,7 @@ impl Output {
         )
         .into_bytes()
     }
+    // verus-boundary 46f2fa208892b35fbf58a99fbee68ac4ebd38fbc0c00b68ab9733b8836ca2bea Decode the UTF-8 and JSON scalar header and pass marker observations to owned_projection.
     pub fn check_owned(&self, bytes: &[u8]) -> Result<(), String> {
         let failure = || {
             format!(
