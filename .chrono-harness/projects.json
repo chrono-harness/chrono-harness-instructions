@@ -92,6 +92,14 @@
       "root": "crates/instructions-tests",
       "tests_for": "instructions",
       "actions": {
+        "contracts": {
+          "operation": "validate.instructions-contracts",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        },
         "verify_publication": {
           "operation": "verify.instructions-publication-tests",
           "tool": "verus",

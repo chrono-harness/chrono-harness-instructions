@@ -12,14 +12,18 @@
         {
           "kind": "test-execution",
           "to": "test:instructions-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "project:instructions"
         }
       ],
       "verification": {
         "role": "program",
         "roots": [
           {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
+            "path": "crates/instructions/src/rule_selection.rs",
+            "operation": "verify.instructions-rule-selection"
           }
         ]
       }
@@ -1385,10 +1389,6 @@
           {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -1410,10 +1410,6 @@
           {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -1435,10 +1431,6 @@
           {
             "path": "crates/instructions/src/rule_selection.rs",
             "operation": "verify.instructions-rule-selection"
-          },
-          {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
           }
         ]
       }
@@ -1460,10 +1452,6 @@
           {
             "path": "crates/instructions/src/rule_selection.rs",
             "operation": "verify.instructions-rule-selection"
-          },
-          {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
           }
         ]
       }
@@ -1485,10 +1473,6 @@
           {
             "path": "crates/instructions/src/event_identity.rs",
             "operation": "verify.instructions-event-identity"
-          },
-          {
-            "path": "crates/instructions-tests/tests/event_identity.rs",
-            "operation": "verify.instructions-event-identity-tests"
           }
         ]
       }
@@ -1510,10 +1494,6 @@
           {
             "path": "crates/instructions/src/event_identity.rs",
             "operation": "verify.instructions-event-identity"
-          },
-          {
-            "path": "crates/instructions-tests/tests/event_identity.rs",
-            "operation": "verify.instructions-event-identity-tests"
           }
         ]
       }
@@ -1535,10 +1515,6 @@
           {
             "path": "crates/instructions/src/event_identity.rs",
             "operation": "verify.instructions-event-identity"
-          },
-          {
-            "path": "crates/instructions-tests/tests/event_identity.rs",
-            "operation": "verify.instructions-event-identity-tests"
           }
         ]
       }
@@ -1560,10 +1536,6 @@
           {
             "path": "crates/instructions/src/rule_selection.rs",
             "operation": "verify.instructions-rule-selection"
-          },
-          {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
           }
         ]
       }
@@ -1585,10 +1557,6 @@
           {
             "path": "crates/instructions/src/rule_selection.rs",
             "operation": "verify.instructions-rule-selection"
-          },
-          {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
           }
         ]
       }
@@ -1610,10 +1578,6 @@
           {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -1635,10 +1599,6 @@
           {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -1660,10 +1620,6 @@
           {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -1685,10 +1641,6 @@
           {
             "path": "crates/instructions/src/rule_selection.rs",
             "operation": "verify.instructions-rule-selection"
-          },
-          {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
           }
         ]
       }
@@ -1710,10 +1662,6 @@
           {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -1737,24 +1685,12 @@
             "operation": "verify.instructions-event-identity"
           },
           {
-            "path": "crates/instructions-tests/tests/event_identity.rs",
-            "operation": "verify.instructions-event-identity-tests"
-          },
-          {
             "path": "crates/instructions/src/rule_selection.rs",
             "operation": "verify.instructions-rule-selection"
           },
           {
-            "path": "crates/instructions-tests/tests/rule_selection.rs",
-            "operation": "verify.instructions-rule-selection-tests"
-          },
-          {
             "path": "crates/instructions/src/publication_decision.rs",
             "operation": "verify.instructions-publication"
-          },
-          {
-            "path": "crates/instructions-tests/tests/publication_decision.rs",
-            "operation": "verify.instructions-publication-tests"
           }
         ]
       }
@@ -2118,6 +2054,16 @@
     },
     {
       "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
+      "to": "project:instructions-tests"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:instructions-tests"
+    },
+    {
+      "kind": "runtime-input",
       "from": "tool:verus",
       "to": "project:instructions"
     },
@@ -2245,6 +2191,7 @@
   "execution_plans": {
     "test:instructions-tests": {
       "operations": [
+        "validate.instructions-contracts",
         "verify.instructions-publication",
         "verify.instructions-publication-tests",
         "verify.instructions-event-identity",
