@@ -5,6 +5,12 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn current_source(remote: Option<&str>, source: &str) -> (current: bool)
+    ensures current == (remote matches Some(sha) && sha@ == source@),
+{
+    match remote { Some(sha) => sha == source, None => false }
+}
+
 pub enum PublicationBase {
     Stale,
     First,
@@ -51,8 +57,9 @@ mod host {
     }
 
     impl GitResult {
+        // verus-boundary 24c3899e0fc7eb7a6c0500affe9da94fb5afd858f6489f4170058c2b45577c45 Translate the checked Git process status and its captured stdout to io::Result.
         fn checked(self) -> io::Result<String> {
-            if self.code == 0 {
+            if matches!(staged_change(self.code), Some(false)) {
                 Ok(self.stdout)
             } else {
                 Err(io::Error::other(format!("git exited with {}", self.code)))
@@ -60,13 +67,14 @@ mod host {
         }
     }
 
+    // verus-boundary 728e563890589f5f5bf647a08d2bcf9386d4466a8961fec86c8414bb7f0c9e3d Issue Git commands and stage files using current_source, publication_base and staged_change.
     pub fn publish(
         source: &str,
         mut git: impl FnMut(&[&str]) -> io::Result<GitResult>,
         stage: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let dev = git(&["ls-remote", "origin", DEV])?.checked()?;
-        let current = dev.split_ascii_whitespace().next() == Some(source);
+        let current = super::current_source(dev.split_ascii_whitespace().next(), source);
         // A stale event must not depend on the state of the publication branch.
         let published = current
             && !git(&["ls-remote", "--heads", "origin", PUBLISHED])?
@@ -106,6 +114,7 @@ mod host {
         Ok(())
     }
 
+    // verus-boundary aba53c6fa3eccd54742391e7b570a8d515c48ded6c57e646bc761bf6b5da7025 Read the CI environment and execute the release Git and filesystem adapters.
     pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         use std::process::Stdio;
         let source = env::var("SOURCE_SHA")?;
@@ -150,6 +159,7 @@ mod host {
 #[cfg(not(verus_keep_ghost))]
 pub use host::{GitResult, publish};
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 163f964d4bca804ebc47043753ee1476aee837fb304da0528be8b7d32cf68699 Report publish failures through Rust's process termination interface.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     host::run()
 }

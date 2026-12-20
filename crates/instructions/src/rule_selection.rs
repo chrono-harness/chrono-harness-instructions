@@ -2,6 +2,10 @@
 #[cfg(not(verus_keep_ghost))]
 use crate::verified_bytes;
 #[cfg(verus_keep_ghost)]
+#[path = "../../../.chrono-harness/build_release.rs"]
+mod release_build;
+
+#[cfg(verus_keep_ghost)]
 #[path = "inherit.rs"]
 pub mod inherit;
 #[cfg(verus_keep_ghost)]

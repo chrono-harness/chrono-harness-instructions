@@ -17,6 +17,7 @@ use vstd::vpanic as panic;
 #[path = "../examples/release_observation.rs"]
 mod release_observation;
 
+#[cfg(not(verus_keep_ghost))]
 #[path = "../../../.chrono-harness/build_release.rs"]
 mod release_build;
 
@@ -118,6 +119,22 @@ fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
 }
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn catalog_and_option_boundaries() {
+    use policy::{catalog::*, host_paths::*};
+    let bad = valid_id(&[97u8,47,98]);
+    let ok = valid_id(&[65u8,45,97]);
+    let duplicate = owned_projection(true, true, 3);
+    let ambiguous = accept_value(true, false);
+    let target_missing = valid_alias(true, false);
+    let disabled = option_kind(false, "--methodology");
+    let enabled = option_kind(true, "--methodology");
+    let overlap = distinct_sources(&[1u8], &[2u8], &[1u8]);
+    assert(!overlap);
+    assert(!bad && ok && !duplicate && !ambiguous && !target_missing);
+    assert(disabled is Invalid && enabled is Method);
+}
+
 
 #[cfg(verus_keep_ghost)]
 fn catalog_admission_requires_the_declared_schema_and_skill_limits(

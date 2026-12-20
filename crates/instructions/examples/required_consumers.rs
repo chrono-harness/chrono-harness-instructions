@@ -23,6 +23,7 @@ pub fn has_line(lines: &[&[u8]], expected: &[u8]) -> (found: bool)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary edf3a3feb251f34f1768f1ed44499ff6d23a86671ad9ee162acee94846bcbcad Read the native test transcript and report missing has_line observations.
 fn main() -> std::io::Result<()> {
     use std::io;
     let mut args = std::env::args_os().skip(1);

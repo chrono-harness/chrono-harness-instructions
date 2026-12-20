@@ -8,6 +8,128 @@ use verus_builtin_macros::verus;
 use vstd::{prelude::*, string::StringSliceAdditionalSpecFns};
 
 verus! {
+pub(crate) fn positions(bytes: &[u8], needle: &[u8]) -> (offsets: Vec<usize>)
+    ensures
+        forall|i:usize| offsets@.contains(i) <==>
+            (needle.len() > 0 && i + needle.len() <= bytes.len()
+             && bytes@.subrange(i as int, i + needle.len()) == needle@),
+        forall|i:int,j:int| 0 <= i < j < offsets.len() ==> offsets@[i] < offsets@[j],
+{
+    let mut offsets = Vec::<usize>::new();
+    if needle.len() == 0 || needle.len() > bytes.len() { return offsets; }
+    let stop = bytes.len() - needle.len() + 1;
+    for index in 0..stop
+        invariant
+            0 < needle.len() <= bytes.len(), stop + needle.len() == bytes.len() + 1,
+            forall|i:usize| offsets@.contains(i) <==> i < index &&
+                bytes@.subrange(i as int, i + needle.len()) == needle@,
+            forall|i:int| 0 <= i < offsets.len() ==> offsets@[i] < index,
+            forall|i:int,j:int| 0 <= i < j < offsets.len() ==> offsets@[i] < offsets@[j],
+    {
+        let ghost old_offsets = offsets@;
+        let found = verified_bytes::equal(&bytes[index..index + needle.len()], needle);
+        if found { offsets.push(index); }
+        assert forall|i:usize| offsets@.contains(i) <==> i < index + 1 &&
+            bytes@.subrange(i as int, i + needle.len()) == needle@ by {
+            assert(old_offsets.contains(i) <==> i < index &&
+                bytes@.subrange(i as int, i + needle.len()) == needle@);
+            if found {
+                if offsets@.contains(i) {
+                    let j = choose|j:int| 0 <= j < offsets.len() && offsets@[j] == i;
+                    if j < old_offsets.len() { assert(old_offsets[j] == i); }
+                    else { assert(i == index); }
+                }
+                if old_offsets.contains(i) {
+                    let j = choose|j:int| 0 <= j < old_offsets.len() && old_offsets[j] == i;
+                    assert(offsets@[j] == i);
+                }
+                if i == index { assert(offsets@[old_offsets.len() as int] == i); }
+            }
+        }
+    }
+    offsets
+}
+
+pub(crate) enum CommandRoute {
+    Event, Verify, Sign, Sync, Publish, Localized, Trace, Embedded, Rules, Help, Version, Init, Generate, Usage,
+}
+
+/// Only option names affect routing. Path arguments can contain non-UTF8 bytes.
+pub(crate) fn route(n: usize, op: &str, flag: &str, third: &str, last: &str) -> (out: CommandRoute)
+    ensures out == (
+        if n == 1 && (op@ == "machine"@ || op@ == "event-regex"@ || op@ == "event-read"@ || op@ == "event-format"@) { CommandRoute::Event }
+        else if n == 3 && op@ == "event-read"@ && flag@ == "--trust"@ { CommandRoute::Verify }
+        else if n == 5 && op@ == "event-format"@ && flag@ == "--sign-key"@ && third@ == "--source"@ { CommandRoute::Sign }
+        else if n == 3 && op@ == "sync-rules"@ && flag@ == "--host-root"@ { CommandRoute::Sync }
+        else if n == 1 && op@ == "publish-rules"@ { CommandRoute::Publish }
+        else if n == 3 && op@ == "publish-rules"@ && flag@ == "--locale"@ { CommandRoute::Localized }
+        else if n == 4 && op@ == "rules"@ && flag@ == "--host-root"@ && third@ == "--trace"@ { CommandRoute::Trace }
+        else if n == 5 && op@ == "rules"@ && flag@ == "--host-root"@ && third@ == "--trace"@ && last@ == "--embedded"@ { CommandRoute::Embedded }
+        else if n == 3 && op@ == "rules"@ && flag@ == "--host-root"@ { CommandRoute::Rules }
+        else if n == 0 || n == 1 && (op@ == "help"@ || op@ == "--help"@ || op@ == "-h"@) { CommandRoute::Help }
+        else if n == 1 && op@ == "--version"@ { CommandRoute::Version }
+        else if op@ == "init"@ { CommandRoute::Init }
+        else if op@ == "generate"@ { CommandRoute::Generate }
+        else { CommandRoute::Usage }
+    ),
+{
+    if n == 1 && (op == "machine" || op == "event-regex" || op == "event-read" || op == "event-format") { CommandRoute::Event }
+    else if n == 3 && op == "event-read" && flag == "--trust" { CommandRoute::Verify }
+    else if n == 5 && op == "event-format" && flag == "--sign-key" && third == "--source" { CommandRoute::Sign }
+    else if n == 3 && op == "sync-rules" && flag == "--host-root" { CommandRoute::Sync }
+    else if n == 1 && op == "publish-rules" { CommandRoute::Publish }
+    else if n == 3 && op == "publish-rules" && flag == "--locale" { CommandRoute::Localized }
+    else if n == 4 && op == "rules" && flag == "--host-root" && third == "--trace" { CommandRoute::Trace }
+    else if n == 5 && op == "rules" && flag == "--host-root" && third == "--trace" && last == "--embedded" { CommandRoute::Embedded }
+    else if n == 3 && op == "rules" && flag == "--host-root" { CommandRoute::Rules }
+    else if n == 0 || n == 1 && (op == "help" || op == "--help" || op == "-h") { CommandRoute::Help }
+    else if n == 1 && op == "--version" { CommandRoute::Version }
+    else if op == "init" { CommandRoute::Init }
+    else if op == "generate" { CommandRoute::Generate }
+    else { CommandRoute::Usage }
+}
+
+pub(crate) enum InitOption { Host, Method, Context, Locale, Invalid }
+
+pub(crate) fn option_kind(init: bool, key: &str) -> (out: InitOption)
+    ensures
+        (out is Host) == (key@ == "--host-root"@),
+        (out is Method) == (init && key@ == "--methodology"@),
+        (out is Context) == (init && key@ == "--host-context"@),
+        (out is Locale) == (init && key@ == "--locale"@),
+{
+    proof {
+        reveal_strlit("--host-root");
+        reveal_strlit("--methodology");
+        reveal_strlit("--host-context");
+        reveal_strlit("--locale");
+    }
+    if key == "--host-root" { InitOption::Host }
+    else if init && key == "--methodology" { InitOption::Method }
+    else if init && key == "--host-context" { InitOption::Context }
+    else if init && key == "--locale" { InitOption::Locale }
+    else { InitOption::Invalid }
+}
+
+pub(crate) fn accept_value(occupied: bool, empty: bool) -> (ok: bool)
+    ensures ok == (!occupied && !empty),
+{ !occupied && !empty }
+
+pub(crate) fn distinct_sources(catalog: &[u8], context: &[u8], manifest: &[u8]) -> (ok: bool)
+    ensures ok == (catalog@ != context@ && catalog@ != manifest@ && context@ != manifest@),
+{
+    !verified_bytes::equal(catalog, context) && !verified_bytes::equal(catalog, manifest)
+        && !verified_bytes::equal(context, manifest)
+}
+
+pub(crate) fn valid_alias(literal: bool, regular: bool) -> (ok: bool)
+    ensures ok == (literal && regular),
+{ literal && regular }
+
+pub(crate) fn from_agents(primary: bool, alternate: bool) -> (use_alternate: bool)
+    ensures use_alternate == (!primary && alternate),
+{ !primary && alternate }
+
 pub(crate) enum PathUse { Allowed, NonCanonical, Reserved, ExternalSource }
 
 /// A registered relative path has only nonempty, named components.
@@ -127,6 +249,7 @@ struct InitSources {
 
 #[cfg(not(verus_keep_ghost))]
 impl InitSources {
+    // verus-boundary d4d43545f7598d526a12e95832335f4a720aa309ec5ff16903a8d43bde0597d5 Read optional external source paths, validate UTF-8 and retain their filesystem observations.
     fn read(methodology: Option<&Path>, context: Option<&Path>) -> Result<Self, String> {
         let mut external = Vec::new();
         let mut read = |path: &Path| {
@@ -147,6 +270,7 @@ impl InitSources {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8ff861a8c2c027de466ad0313923ede1752f2e49c629b453d8ac3a3ac7b5e62d Render the selected root frame with manifest and source paths.
 fn managed_block(manifest: &Manifest, frame: &str, body: &str) -> Vec<u8> {
     let mut block = BEGIN.to_vec();
     block.extend_from_slice(
@@ -163,11 +287,13 @@ fn managed_block(manifest: &Manifest, frame: &str, body: &str) -> Vec<u8> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e66538046971c908599e7f869fa8dddd93109b39179eed0ba439360d7bc9a58f Format a native filesystem diagnostic.
 fn error(path: &Path, message: impl std::fmt::Display) -> String {
     format!("{}: {message}", path.display())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ca533229259896a373be36a824076c45b27d41ecb4aa146a1732065725ff4df1 Observe symlink metadata without following the final component.
 fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
@@ -177,6 +303,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d098fe3d8b0c46ec5b2ef774304c50f28791c951332d6a224edd3e85bd49aeb0 Read a regular file and retain its identity, contents and OS permissions.
 fn regular(path: &Path) -> Result<Option<Snapshot>, String> {
     let Some(meta) = metadata(path)? else {
         return Ok(None);
@@ -233,6 +360,7 @@ fn regular(path: &Path) -> Result<Option<Snapshot>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8680ef75216a4c16f0b156dc19d433d6d3dc7d8b4c2c24fe32342629f9291f05 Map the standard UTF-8 decoder error to a path diagnostic.
 fn utf8(path: &Path, bytes: &[u8]) -> Result<(), String> {
     std::str::from_utf8(bytes)
         .map(|_| ())
@@ -240,15 +368,7 @@ fn utf8(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn positions(bytes: &[u8], needle: &[u8]) -> Vec<usize> {
-    bytes
-        .windows(needle.len())
-        .enumerate()
-        .filter_map(|(i, part)| (part == needle).then_some(i))
-        .collect()
-}
-
-#[cfg(not(verus_keep_ghost))]
+// verus-boundary 4495964dc6601ca5f513a213650cfeefe4f4ba29717aed3316bbe520b418ec98 Splice byte buffers according to positions and guide_edit.
 fn render(path: &Path, bytes: &[u8], block: &[u8]) -> Result<Vec<u8>, String> {
     use rule_selection::GuideEdit;
     let reserved = positions(bytes, RESERVED);
@@ -291,6 +411,7 @@ fn render(path: &Path, bytes: &[u8], block: &[u8]) -> Result<Vec<u8>, String> {
 // Canonical lexical paths keep the registry unambiguous; existing ancestors are
 // checked separately before reading or writing any registered file.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b27a346ebbbe328b6b633ce4574ead6cf7ff5096d1c4d276140a19b4aca046f7 Map platform path, Unicode and canonical_component observations to registered_path.
 fn relative(path: &str, source: bool) -> Result<(), String> {
     catalog::content_valid(path)?;
     let canonical = !Path::new(path).is_absolute()
@@ -315,6 +436,7 @@ fn relative(path: &str, source: bool) -> Result<(), String> {
 // it does not change registered paths or probe the filesystem with writes.
 #[cfg(target_os = "macos")]
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fa695059d2b08e0cdc66103fd5abb14b776e9f6ddc63e8ae121340c38df71694 Derive prospective filesystem keys with macOS CoreFoundation.
 fn mac_path_key(path: &str) -> Result<Vec<u8>, String> {
     use std::ffi::{c_char, c_void};
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -382,6 +504,7 @@ fn mac_path_key(path: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1dcdd6d8c98d53f0baae16e3fd7325e8581bb1c44741558faf28c752a2c60856 Inspect existing filesystem parents and retain absent directories for creation.
 fn parents(root: &Path, relative: &str, directories: &mut BTreeSet<PathBuf>) -> Result<(), String> {
     let mut path = root.to_path_buf();
     let parts: Vec<_> = relative.split('/').collect();
@@ -404,6 +527,7 @@ fn parents(root: &Path, relative: &str, directories: &mut BTreeSet<PathBuf>) -> 
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c67ca6b5752b831c5717e8d2ec59ed623c6fc6356596605d4bf72e7cf9ab7ab3 Read required source bytes through the regular file adapter.
 fn required(root: &Path, path: &str) -> Result<Vec<u8>, String> {
     let full = root.join(path);
     let snapshot = regular(&full)?.ok_or_else(|| error(&full, "registered source is missing"))?;
@@ -412,6 +536,7 @@ fn required(root: &Path, path: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1023a3684988ed1afafe8aaf40a133613b8a0e6d354727fdf2f101f57f67345b Assemble the embedded Serde catalog for a supplied methodology file.
 fn raw_catalog(locale: &str) -> Result<Catalog, String> {
     let mut cat: Catalog = catalog::parse(catalog::DEFAULT_CATALOG.as_bytes())?;
     if !cat.locales.iter().any(|l| l.id == locale) {
@@ -431,6 +556,7 @@ fn raw_catalog(locale: &str) -> Result<Catalog, String> {
     Ok(cat)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6731bb7c7c9520b58b93950eb0fefb3f7577d1430fe44d132893b4bfdcb6ad8a Build the corresponding native manifest with the selected locale.
 fn raw_manifest(locale: &str) -> Result<Manifest, String> {
     let mut manifest: Manifest = catalog::parse(catalog::DEFAULT_MANIFEST.as_bytes())?;
     let output = &mut manifest.outputs[0];
@@ -442,6 +568,7 @@ fn raw_manifest(locale: &str) -> Result<Manifest, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7d52b2936707d816be4d119faa3b0dc34148766fdf4d149ead7d213b224039d2 Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
 fn prepare(
     host: &Path,
     mut selected: Option<InitSources>,
@@ -518,10 +645,11 @@ fn prepare(
         relative(path, true)?;
         parents(&root, path, &mut directories)?;
     }
-    if manifest.catalog == manifest.host_context
-        || manifest.catalog == MANIFEST
-        || manifest.host_context == MANIFEST
-    {
+    if !distinct_sources(
+        manifest.catalog.as_bytes(),
+        manifest.host_context.as_bytes(),
+        MANIFEST.as_bytes(),
+    ) {
         return Err("source/control overlap in registration".into());
     }
     let catalog_bytes = match pending.get(&manifest.catalog) {
@@ -712,18 +840,20 @@ fn prepare(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4c9454566aa96b5abd2fbc077b6265875448f07d2648d73f5014af745613cf2f Inspect host files and the literal symlink and apply valid_alias, from_agents and consolidate_guides.
 fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<bool, String> {
     let agents = root.join("AGENTS.md");
     let claude = root.join("CLAUDE.md");
     let alias = metadata(&agents)?.is_some_and(|m| m.file_type().is_symlink());
     let claude_before = regular(&claude)?;
     let agents_before = if alias {
-        if fs::read_link(&agents)
-            .map_err(|e| error(&agents, e))?
-            .as_os_str()
-            != OsStr::new("CLAUDE.md")
-            || claude_before.is_none()
-        {
+        if !valid_alias(
+            fs::read_link(&agents)
+                .map_err(|e| error(&agents, e))?
+                .as_os_str()
+                == OsStr::new("CLAUDE.md"),
+            claude_before.is_some(),
+        ) {
             return Err(error(
                 &agents,
                 "only the relative alias AGENTS.md -> CLAUDE.md with a regular existing target is supported",
@@ -736,7 +866,7 @@ fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<b
     // Sole AGENTS is a donor. For two regular roots, compare prospective bytes,
     // so stale owned blocks do not cause a conflict but different host text does.
     let donor = claude_before.as_ref().or(agents_before.as_ref());
-    let donor_path = if claude_before.is_none() && agents_before.is_some() {
+    let donor_path = if from_agents(claude_before.is_some(), agents_before.is_some()) {
         &agents
     } else {
         &claude
@@ -766,6 +896,7 @@ fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<b
 /// Retain exact selected UTF-8 bytes and publish the literal root guide and relative alias.
 /// Repeated init refuses differing retained sources. The host must already exist.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c58b74e6a54aac04806df2b1aaef9b6f33b61954e41dc762e6cb8ca8d8efed5f Supply explicit methodology and context filesystem paths to initialization.
 pub fn init(host: &Path, methodology: &Path, context: &Path) -> Result<Vec<PathBuf>, String> {
     init_with_defaults(host, Some(methodology), Some(context))
 }
@@ -774,6 +905,7 @@ pub fn init(host: &Path, methodology: &Path, context: &Path) -> Result<Vec<PathB
 /// select the embedded general core and empty context. For a registered host,
 /// omissions retain validated canonical bytes; explicit conflicts still fail.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 432060312ca255e6d379fc6a23b159259ddfa100c22caa325f7d314f902c5c47 Forward optional external file paths through initialization.
 pub fn init_with_defaults(
     host: &Path,
     methodology: Option<&Path>,
@@ -783,6 +915,7 @@ pub fn init_with_defaults(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 21e3d26acf75c91fe8f1b5b4d331c889f52815c01c5fb059df69b52e21ce2541 Read initial OS sources and start the locked filesystem transaction.
 fn run_init(
     host: &Path,
     methodology: Option<&Path>,
@@ -801,11 +934,13 @@ fn run_init(
 
 /// Validate registered sources and refresh the guide and alias while preserving host-owned bytes.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cac064bce65058fa65d0dc8574e88657cb4cec684285d3911024cc5346c09c40 Start generation for the supplied host path.
 pub fn generate(host: &Path) -> Result<Vec<PathBuf>, String> {
     run_generate(host, Fault::default())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2618f4285e8a150b517b27d9644d18b494c750ecd593bf64be11f97b9bba85df Bind the filesystem transaction to prepare with no external overrides.
 fn run_generate(host: &Path, fault: Fault) -> Result<Vec<PathBuf>, String> {
     transaction::run(host, fault, |root| prepare(root, None))
 }
@@ -815,20 +950,24 @@ fn run_generate(host: &Path, fault: Fault) -> Result<Vec<PathBuf>, String> {
 #[cfg(not(verus_keep_ghost))]
 pub mod test_support {
     /// Observe one isolated consumer operation on this thread.
+    // verus-boundary d2839b25e9b28b5c1241d94c0a2078b234d8d5b6c61d7722dca0ed89977b9013 Expose the test-only thread-local repair observation to the independent tests.
     pub fn with_repair_observation<T>(operation: impl FnOnce() -> T) -> (T, bool) {
         super::publication_decision::observation::observe(operation)
     }
 
+    // verus-boundary 9f0cd1554ded5072ae1b5ccc4dc893435588e5508fefedfe0b27e8423841c583 Supply the fixture locale to the native CLI adapter.
     pub fn dispatch_in(args: &[std::ffi::OsString], locale: &str) -> super::CliOutput {
         super::dispatch_localized(args, Some(std::ffi::OsStr::new(locale)))
     }
 
+    // verus-boundary 0a74a6616839d33657813628d4a7e165cd81afdb164e5cdf8953edd529c794ad Deserialize embedded catalog fixtures for the publication tests.
     pub fn publish_catalog(catalog: &[u8], manifest: &[u8]) -> Result<String, String> {
         let catalog = super::catalog::parse(catalog)?;
         let manifest = super::catalog::parse(manifest)?;
         super::inherit::publish_catalog(&catalog, &manifest)
     }
 
+    // verus-boundary 286b475f4c48147eab0ad71b6154fe1be07afcb291782b747f4b6896b6b55b10 Supply a test-only network reader for the selected rules.
     pub fn read_rules(
         root: &std::path::Path,
         fetch: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -836,6 +975,7 @@ pub mod test_support {
         super::inherit::read(root, fetch)
     }
 
+    // verus-boundary 2d6685bc3fa0048c1608cc53aedda6bf384c79678447a83f3ab9e9188d6ea588 Inject test-only feed bytes into the trace adapter.
     pub fn trace_rules(
         root: &std::path::Path,
         fetch: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -843,6 +983,7 @@ pub mod test_support {
         super::inherit::trace(root, |_| fetch())
     }
 
+    // verus-boundary 6c48dfd59232d9ca4fa0482d671c55509101ead62827a31a4a05231d98ea24ae Run the filesystem sync operation with a supplied test reader.
     pub fn sync_rules(
         root: &std::path::Path,
         fetch: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -852,6 +993,7 @@ pub mod test_support {
 
     use super::*;
 
+    // verus-boundary 8611e76dff1a755a504bb9e9f495e2db73742785a0ec52dfcdd75616a2869f6c Pass injected publication failure points to native generation.
     pub fn generate_with_failure(
         host: &Path,
         after: usize,
@@ -867,6 +1009,7 @@ pub mod test_support {
         )
     }
 
+    // verus-boundary 3fced8ac9d7443f5f2930eeb9eab485852b863476d6a0e1dd6cc827ec742a2ba Pass injected failures and source paths to filesystem initialization.
     pub fn init_with_failure(
         host: &Path,
         method: &Path,
@@ -887,6 +1030,7 @@ pub mod test_support {
         )
     }
 
+    // verus-boundary 706f6b27712826b5c8499c03d018a7e1fbb18828a2ae3589ae4fa50e4198415d Bind a test callback at the requested filesystem checkpoint.
     pub fn init_with_checkpoint(
         host: &Path,
         method: &Path,
@@ -917,6 +1061,7 @@ pub struct CliOutput {
 
 /// Accept OS paths without shell interpolation or UTF-8 conversion of arguments.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c9a165b14d479b71755786841fa4ba93493c5b6ddbcfcc6b2f556abfa0228baf Read the OS locale and pass it to the command adapter.
 pub fn dispatch(args: &[OsString]) -> CliOutput {
     dispatch_localized(
         args,
@@ -925,6 +1070,7 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d4590d3ad376c1f7b747f7aa3e493841156ef2f0f3f2ec349ca2638a71d9bc54 Execute route, option_kind and accept_value decisions using OS paths and streams and render localized diagnostics.
 fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
     let chinese = locale == Some(OsStr::new("zh-CN"));
     let failure = |code: &str, cause: String, guidance: &str| CliOutput {
@@ -941,11 +1087,11 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
         stdout,
         stderr,
     };
-    let single = match args {
-        [op] => op.to_str(),
-        _ => None,
-    };
-    if let Some(op @ ("machine" | "event-regex" | "event-read" | "event-format")) = single {
+    use CommandRoute as Cmd;
+    let text = |i: usize| args.get(i).and_then(|v| v.to_str()).unwrap_or_default();
+    let op = text(0);
+    let command = route(args.len(), op, text(1), text(3), text(4));
+    if let Cmd::Event = command {
         return match github_event::command(op, std::io::stdin().lock()) {
             Ok(output) => reply(0, output, String::new()),
             Err(error) => failure(
@@ -963,27 +1109,23 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
-    let signed = match args {
-        [op, flag, trust] if op == "event-read" && flag == "--trust" => Some(
+    let signed = match command {
+        Cmd::Verify => Some(
             std::io::read_to_string(std::io::stdin())
                 .map_err(|e| e.to_string())
                 .and_then(|raw| {
-                    let policy = fs::read_to_string(trust).map_err(|e| e.to_string())?;
+                    let policy = fs::read_to_string(&args[2]).map_err(|e| e.to_string())?;
                     signed_event::verify(&raw, &policy).map_err(|e| e.to_string())
                 }),
         ),
-        [op, flag, key, src, object]
-            if op == "event-format" && flag == "--sign-key" && src == "--source" =>
-        {
-            Some(
-                std::io::read_to_string(std::io::stdin())
-                    .map_err(|e| e.to_string())
-                    .and_then(|raw| {
-                        signed_event::sign_from_file(&raw, Path::new(object), Path::new(key))
-                            .map_err(|e| e.to_string())
-                    }),
-            )
-        }
+        Cmd::Sign => Some(
+            std::io::read_to_string(std::io::stdin())
+                .map_err(|e| e.to_string())
+                .and_then(|raw| {
+                    signed_event::sign_from_file(&raw, Path::new(&args[4]), Path::new(&args[2]))
+                        .map_err(|e| e.to_string())
+                }),
+        ),
         _ => None,
     };
     if let Some(result) = signed {
@@ -996,31 +1138,20 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
-    let rule_result = match args {
-        [op, flag, host] if op == "sync-rules" && flag == "--host-root" => {
-            Some(inherit::sync(Path::new(host), inherit::fetch).map(|_| String::new()))
+    let rule_result = match command {
+        Cmd::Sync => {
+            Some(inherit::sync(Path::new(&args[2]), inherit::fetch).map(|_| String::new()))
         }
-        [op] if op == "publish-rules" => Some(inherit::publish("zh-CN")),
-        [op, flag, locale] if op == "publish-rules" && flag == "--locale" => Some(
-            locale
+        Cmd::Publish => Some(inherit::publish("zh-CN")),
+        Cmd::Localized => Some(
+            args[2]
                 .to_str()
                 .ok_or_else(|| "invalid locale".to_owned())
                 .and_then(inherit::publish),
         ),
-        [op, flag, host, trace] if op == "rules" && flag == "--host-root" && trace == "--trace" => {
-            Some(inherit::trace(Path::new(host), inherit::download))
-        }
-        [op, flag, host, trace, source]
-            if op == "rules"
-                && flag == "--host-root"
-                && trace == "--trace"
-                && source == "--embedded" =>
-        {
-            Some(inherit::trace_embedded(Path::new(host)))
-        }
-        [op, flag, host] if op == "rules" && flag == "--host-root" => {
-            Some(inherit::read(Path::new(host), inherit::fetch))
-        }
+        Cmd::Trace => Some(inherit::trace(Path::new(&args[2]), inherit::download)),
+        Cmd::Embedded => Some(inherit::trace_embedded(Path::new(&args[2]))),
+        Cmd::Rules => Some(inherit::read(Path::new(&args[2]), inherit::fetch)),
         _ => None,
     };
     if let Some(result) = rule_result {
@@ -1039,9 +1170,7 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
-    if args.is_empty()
-        || (args.len() == 1 && ["help", "--help", "-h"].iter().any(|a| args[0] == *a))
-    {
+    if let Cmd::Help = command {
         let help = if chinese {
             include_str!("../help.zh-CN.txt")
         } else {
@@ -1049,7 +1178,7 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
         };
         return reply(0, help.into(), String::new());
     }
-    if args.len() == 1 && args[0] == "--version" {
+    if let Cmd::Version = command {
         return reply(
             0,
             concat!("chrono-instructions ", env!("CARGO_PKG_VERSION"), "\n").into(),
@@ -1068,28 +1197,25 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             .into(),
         )
     };
-    let is_init = args[0] == "init";
-    if !is_init && args[0] != "generate" {
-        return usage();
-    }
+    let is_init = match command {
+        Cmd::Init => true,
+        Cmd::Generate => false,
+        _ => return usage(),
+    };
     let mut host = None;
     let mut method = None;
     let mut context = None;
     let mut locale = None;
     let mut parts = args[1..].chunks_exact(2);
     for pair in &mut parts {
-        let slot = if pair[0] == "--host-root" {
-            &mut host
-        } else if is_init && pair[0] == "--methodology" {
-            &mut method
-        } else if is_init && pair[0] == "--host-context" {
-            &mut context
-        } else if is_init && pair[0] == "--locale" {
-            &mut locale
-        } else {
-            return usage();
+        let slot = match option_kind(is_init, pair[0].to_str().unwrap_or_default()) {
+            InitOption::Host => &mut host,
+            InitOption::Method => &mut method,
+            InitOption::Context => &mut context,
+            InitOption::Locale => &mut locale,
+            InitOption::Invalid => return usage(),
         };
-        if slot.is_some() || pair[1].is_empty() {
+        if !accept_value(slot.is_some(), pair[1].is_empty()) {
             return usage();
         }
         *slot = Some(PathBuf::from(&pair[1]));

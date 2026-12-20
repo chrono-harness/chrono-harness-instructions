@@ -9,6 +9,36 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn object_allowed(author: u64, node: &[u8], url: &[u8], github: bool) -> (ok: bool)
+    ensures ok == (author != 0 && node.len() > 0 && github &&
+        (forall|i:int| 0 <= i < node.len() ==> 33 <= #[trigger] node@[i] <= 126) &&
+        (forall|i:int| 0 <= i < url.len() ==> 33 <= #[trigger] url@[i] <= 126)),
+{
+    author != 0 && node.len() > 0 && github && graphic(node) && graphic(url)
+}
+
+fn graphic(text: &[u8]) -> (ok: bool)
+    ensures ok == (forall|i:int| 0 <= i < text.len() ==> 33 <= #[trigger] text@[i] <= 126),
+{
+    for i in 0..text.len()
+        invariant forall|j:int| 0 <= j < i ==> 33 <= #[trigger] text@[j] <= 126,
+    {
+        if text[i] < 33 || text[i] > 126 {
+            assert(!(33 <= text@[i as int] <= 126));
+            return false;
+        }
+    }
+    true
+}
+
+pub fn binding_allowed(ed25519: bool, unique_key: bool, unique_name: bool) -> (ok: bool)
+    ensures ok == (ed25519 && unique_key && unique_name),
+{ ed25519 && unique_key && unique_name }
+
+pub fn envelope(finished: bool, version: u32, reserved: usize, sha512: bool) -> (ok: bool)
+    ensures ok == (finished && version == 1 && reserved == 0 && sha512),
+{ finished && version == 1 && reserved == 0 && sha512 }
+
 /// A trust entry selects a key only for the complete registered identity and machine.
 pub fn matches_binding(principal: &[u8], machine: &[u8], registered_principal: &[u8],
     registered_machine: &[u8]) -> (matched: bool)
@@ -49,13 +79,14 @@ mod host {
     }
 
     impl Object {
+        // verus-boundary 5afe64b79607f27fcdab93b5d7f45a93f2d91d9d67ca83d4ec16aebb88e784ca Format the canonical GitHub object fields after object_allowed.
         fn message(&self, unsigned_body: &str) -> Result<String> {
-            if self.user.id == 0
-                || self.node_id.is_empty()
-                || !self.node_id.bytes().all(|b| b.is_ascii_graphic())
-                || !self.html_url.starts_with("https://github.com/")
-                || !self.html_url.bytes().all(|b| b.is_ascii_graphic())
-            {
+            if !super::object_allowed(
+                self.user.id,
+                self.node_id.as_bytes(),
+                self.html_url.as_bytes(),
+                self.html_url.starts_with("https://github.com/"),
+            ) {
                 return Err("expected a github.com object URL, node_id and numeric user.id".into());
             }
             Ok(format!(
@@ -82,14 +113,9 @@ mod host {
         public_key: String,
     }
 
+    // verus-boundary e5a53da7935ce486c547dd9a1be552642ed85b2e962270971f5eb1c170add2b9 Convert valid_name rejection to the signing interface error.
     fn name(value: &str) -> Result<&str> {
-        if value.is_empty()
-            || value.len() > 100
-            || !value.as_bytes()[0].is_ascii_alphanumeric()
-            || !value
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-        {
+        if !crate::event_identity::valid_name(value.as_bytes(), false) {
             return Err("invalid principal or machine name".into());
         }
         Ok(value)
@@ -97,6 +123,7 @@ mod host {
 
     // v5 extends the existing three-line frame. Validate the underlying event and Markdown
     // placement with the same reader as v4. Only the fixed delimiters change.
+    // verus-boundary 3e6ee6836ef5f051a04adb54a666f57fc38453ac3d9f6bb1c9448e27244585b2 Decode the request and source, read the private key and invoke the SSH signature library.
     pub fn sign(input: &str, source: &str, key_file: &Path) -> Result<String> {
         let request: Request = serde_json::from_str(input)?;
         let object: Object = serde_json::from_str(source)?;
@@ -131,6 +158,7 @@ mod host {
         Ok(format!("{unsigned} sig={} -->", STANDARD.encode(bytes)))
     }
 
+    // verus-boundary aa194f2e72f4949b1023c75dd5c87d79de8f2cab9a5db85ef73f7ecdb5ed08fe Decode trusted public keys and observe HashSet insertions for binding_allowed and matches_binding.
     fn trusted_key(policy: &str, principal: &str, machine: &str) -> Result<PublicKey> {
         let bindings: Vec<Binding> = serde_json::from_str(policy)?;
         let mut names = HashSet::new();
@@ -138,10 +166,11 @@ mod host {
         let mut selected = None;
         for binding in &bindings {
             let key = PublicKey::from_openssh(&binding.public_key)?;
-            if key.algorithm() != Algorithm::Ed25519
-                || !keys.insert(key.key_data().clone())
-                || !names.insert((name(&binding.principal)?, name(&binding.machine)?))
-            {
+            let supported = key.algorithm() == Algorithm::Ed25519;
+            let fresh = supported && keys.insert(key.key_data().clone());
+            let unique =
+                fresh && names.insert((name(&binding.principal)?, name(&binding.machine)?));
+            if !super::binding_allowed(supported, fresh, unique) {
                 return Err("ambiguous or unsupported trust binding".into());
             }
             if super::matches_binding(
@@ -164,6 +193,7 @@ mod host {
         author_association: Option<String>,
     }
 
+    // verus-boundary 9347fd6bc9113a80d81fbff4bf4f8e9465cf0acc880c4abd88a1a5d93662e0ce Decode the API object and SSH bytes and invoke library verification after envelope admission.
     pub fn verify(observation: &str, policy: &str) -> Result<String> {
         let observed: Observation = serde_json::from_str(observation)?;
         let normalized = observed.body.replace("\r\n", "\n");
@@ -205,11 +235,12 @@ mod host {
         let bytes = STANDARD.decode(encoded)?;
         let mut decoder = Decoder::from_bytes(&bytes)?;
         let signature = SshSig::decode(&mut decoder)?;
-        if !decoder.is_finished()
-            || signature.version() != 1
-            || !signature.reserved().is_empty()
-            || signature.hash_alg() != HashAlg::Sha512
-        {
+        if !super::envelope(
+            decoder.is_finished(),
+            signature.version(),
+            signature.reserved().len(),
+            signature.hash_alg() == HashAlg::Sha512,
+        ) {
             return Err("invalid v5 SSHSIG envelope".into());
         }
         let message = observed.object.message(unsigned)?;
@@ -222,6 +253,7 @@ mod host {
         }))?)
     }
 
+    // verus-boundary 5acd27f83b6db532ac31b3532ad890eb6caf3af24bffc46279bfa7786115683c Read the original GitHub object from the provided path.
     pub(crate) fn sign_from_file(input: &str, source: &Path, key_file: &Path) -> Result<String> {
         sign(input, &fs::read_to_string(source)?, key_file)
     }

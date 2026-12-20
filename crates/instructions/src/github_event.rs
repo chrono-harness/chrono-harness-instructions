@@ -12,6 +12,27 @@ use vstd::string::StringSliceAdditionalSpecFns;
 
 verus! {
 
+pub(crate) fn round_trip(machine: &str, expected: Option<&str>, fields: bool) -> (ok: bool)
+    ensures ok == (fields && machine@ == match expected { Some(s) => s@, None => "unknown"@ }),
+{
+    fields && machine == match expected { Some(s) => s, None => "unknown" }
+}
+
+pub enum FramedRead { Protected, Third, Fourth, Sixth }
+
+pub fn frame_reader(protected: bool, third: bool, sixth: bool) -> (read: FramedRead)
+    ensures
+        (read is Protected) == protected,
+        (read is Third) == (!protected && third),
+        (read is Sixth) == (!protected && !third && sixth),
+        (read is Fourth) == (!protected && !third && !sixth),
+{
+    if protected { FramedRead::Protected }
+    else if third { FramedRead::Third }
+    else if sixth { FramedRead::Sixth }
+    else { FramedRead::Fourth }
+}
+
 /// The event may occupy the whole body or follow a blank line.
 pub fn separated(prefix: &[u8]) -> (valid: bool)
     ensures valid == (prefix.len() == 0 || (prefix.len() >= 2
@@ -260,6 +281,7 @@ pub(crate) const LEGACY_PATTERN: &str =
 static LEGACY_LINE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(LEGACY_PATTERN.trim_end()).unwrap());
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8bfcaf67b24ad5ae5eff157241800f0fe84b26f7670ac3f691b6b15d7521a9a5 Compile the registered regular expression using regex.
 fn frame_expression(pattern: &str) -> Regex {
     // Rust regex has no backreferences. Compare the captured closing ID in identity().
     Regex::new(&pattern.trim_end().replace(r"\1", "([0-9a-f-]+)")).unwrap()
@@ -272,6 +294,7 @@ static V4_FRAME: LazyLock<Regex> = LazyLock::new(|| frame_expression(V4_PATTERN)
 static V3_FRAME: LazyLock<Regex> = LazyLock::new(|| frame_expression(V3_PATTERN));
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7a6cdb97d4615da7f7700f56a705a5029c8a8b54672dcbc98a0f5b3828e9bf70 Supply Serde's owned default for an absent model.
 fn unknown_model() -> String {
     "unknown".into()
 }
@@ -294,6 +317,7 @@ pub struct AgentEvent {
 
 #[cfg(not(verus_keep_ghost))]
 impl AgentEvent {
+    // verus-boundary 998b93c01d9d73255b9663be08465f664afd16f9fcd01202beba39299188c913 Expose the nine borrowed UTF-8 fields in capture order.
     fn field_bytes(&self) -> [&[u8]; 9] {
         [
             &self.agent,
@@ -344,6 +368,7 @@ mod origin_machine {
     }
 
     impl Input {
+        // verus-boundary 4f1b3e9198eb4f9af720d45898194c22903627c9a4c121c40adc5a2f384825be Resolve the omitted machine through the supplied OS reader and retain a supplied alias.
         fn resolve(
             self,
             local: impl FnOnce() -> Result<String, String>,
@@ -362,6 +387,7 @@ mod origin_machine {
     impl TryFrom<Input> for ReportedEvent {
         type Error = String;
 
+        // verus-boundary 72353df6f0cccce7c8ecd8ee0764ce68096f613292f0c576db52126766c534e9 Bind Serde TryFrom to the local machine reader.
         fn try_from(input: Input) -> Result<Self, String> {
             input.resolve(local)
         }
@@ -426,23 +452,18 @@ mod origin_machine {
     const CONFIG: &str = ".chrono-harness/machine";
     const HINT: &str = "set a public alias in ~/.chrono-harness/machine";
 
+    // verus-boundary 8493cd62f1262182faf4e0fb6dfd96b8b7e4a183b0f46298aa5146abc565b4e0 Use regex for address detection and valid_name for hostname-independent syntax.
     pub(crate) fn public_name(name: &str) -> Result<(), String> {
         use std::sync::LazyLock;
         static ADDRESS: LazyLock<regex::Regex> =
             LazyLock::new(|| regex::Regex::new(r"[0-9]+(?:[._-][0-9]+){3}").unwrap());
-        if name.is_empty()
-            || name.len() > 100
-            || !name.as_bytes()[0].is_ascii_alphanumeric()
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-            || ADDRESS.is_match(name)
-        {
+        if !crate::event_identity::valid_name(name.as_bytes(), ADDRESS.is_match(name)) {
             return Err(format!("invalid machine name or network address; {HINT}"));
         }
         Ok(())
     }
 
+    // verus-boundary 1ee46ff680f379f517c905117101ade66dff08000c0f7972cddf09a90d60afa1 Read the platform hostname using libc's bounded buffer.
     fn hostname() -> Result<Vec<u8>, String> {
         let mut bytes = [0u8; 256];
         // gethostname fills at most the supplied buffer. Reject truncated hostnames.
@@ -456,6 +477,7 @@ mod origin_machine {
         Ok(bytes[..len].to_vec())
     }
 
+    // verus-boundary 7b08aaf6db2df586e11f2f3bd9cd6e676f188c34086262dce98984029c1985c6 Read the optional alias file or hash the hostname with SHA-256 and format the four public words.
     fn resolve(
         home: &std::path::Path,
         read_host: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -501,6 +523,7 @@ mod origin_machine {
             .join("-"))
     }
 
+    // verus-boundary d0a91144ffece895bbd32126604a78ab8fded52cf536931a30ba9567d4e245f8 Resolve the current user's home directory and bind the hostname reader.
     pub(super) fn local() -> Result<String, String> {
         let home = std::env::home_dir()
             .filter(|dir| dir.is_absolute())
@@ -509,6 +532,7 @@ mod origin_machine {
     }
 
     #[cfg(feature = "test-support")]
+    // verus-boundary becc4d6fbe9ea251ba5e17d87b898cdba557b26d7cadc32d0c1eccdd4e93d35a Inject a test-only host reader into the ordinary JSON formatting path.
     pub fn format_with_machine_source(
         input: &str,
         home: &std::path::Path,
@@ -527,6 +551,7 @@ pub(crate) use origin_machine::public_name;
 
 #[cfg(not(verus_keep_ghost))]
 impl ReportedEvent {
+    // verus-boundary 4207f15c182119d775aa4978e467d1edeb9f3b2f794367ab0e592b9f24c7fb7b Allocate owned fields from the result of read_fields.
     fn from_capture(version: Version, capture: Option<CapturedFields<'_>>) -> Result<Self, String> {
         let CapturedFields {
             fields: [agent, session, parent, task, event, action, state, target],
@@ -550,11 +575,17 @@ impl ReportedEvent {
         })
     }
 
+    // verus-boundary 5b345ba56c080a3eaa534ab44e22c613c00ad3ac1067424b885d9118d1004be4 Extract version-specific regex groups for frame_reader and read_fields.
     fn framed(frame: &str) -> Result<Self, String> {
-        if frame.starts_with("<!-- chrono-agent:v5 ") {
+        let reader = frame_reader(
+            frame.starts_with("<!-- chrono-agent:v5 "),
+            crate::event_identity::uses_v3_frame(frame.as_bytes()),
+            frame.starts_with("<!-- chrono-agent:v6 "),
+        );
+        if let FramedRead::Protected = reader {
             return Err("signed v5: pass the original GitHub API object to event-read --trust BINDINGS.json".into());
         }
-        if crate::event_identity::uses_v3_frame(frame.as_bytes()) {
+        if let FramedRead::Third = reader {
             Self::from_capture(
                 Version::V3,
                 V3_FRAME.captures(frame).map(|captures| {
@@ -578,7 +609,7 @@ impl ReportedEvent {
                 }),
             )
         } else {
-            let (version, pattern) = if frame.starts_with("<!-- chrono-agent:v6 ") {
+            let (version, pattern) = if let FramedRead::Sixth = reader {
                 (Version::V6, &*FRAME)
             } else {
                 (Version::V4, &*V4_FRAME)
@@ -618,6 +649,7 @@ impl ReportedEvent {
 use crate::event_identity::{CapturedFields, Version, read_fields};
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 773e67099ab3bf44fff0d36e86286124d124bb4ea987d7d3191b17d202ed9df9 Consume pulldown-cmark offsets through select_frame, framed_layout and separated.
 pub fn parse(body: &str) -> Result<ReportedEvent, String> {
     let normalized = body.replace("\r\n", "\n");
     let end = body_end(normalized.as_bytes()).ok_or("unknown: bare carriage return")?;
@@ -694,12 +726,14 @@ pub fn parse(body: &str) -> Result<ReportedEvent, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 6d5e7cd83ba897836865b04537df1703000b4ffb9fc1b85ac606b4d500db1a5d Validate the OS alias through public_name and serialize the v6 frame.
 pub fn format(event: &ReportedEvent) -> Result<String, String> {
     public_name(&event.machine)?;
     format_frame(&event.fields, Some(&event.machine))
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary c7a040a5958cfc7dd0d14c8b26a4e4bb669687a8e3d037df0fe16195b9145324 Interpolate Markdown and apply round_trip to the parsed machine and fields.
 pub(crate) fn format_frame(event: &AgentEvent, machine: Option<&str>) -> Result<String, String> {
     let (version, suffix) = match machine {
         Some(name) => ("v6", format!(" · **machine** `{name}`")),
@@ -718,15 +752,18 @@ pub(crate) fn format_frame(event: &AgentEvent, machine: Option<&str>) -> Result<
         id = event.event
     );
     let parsed = parse(&frame)?;
-    if parsed.machine != machine.unwrap_or("unknown")
-        || !same_fields(&parsed.fields.field_bytes(), &event.field_bytes())
-    {
+    if !round_trip(
+        &parsed.machine,
+        machine,
+        same_fields(&parsed.fields.field_bytes(), &event.field_bytes()),
+    ) {
         return Err("invalid event fields".into());
     }
     Ok(frame)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8a69c426af71eea0947623913a513f5ae8e9960539e814c50bfdd5cc391f5214 Read event stdin and encode the route selected by the CLI.
 pub(crate) fn command(op: &str, input: impl Read) -> Result<String, String> {
     if op == "machine" {
         return origin_machine::local().map(|name| format!("{name}\n"));

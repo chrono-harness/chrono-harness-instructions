@@ -37,10 +37,11 @@
     {
       "id": "instructions/development-languages",
       "title": "Default to Rust for development, Verus for proofs and sh for scripts",
-      "behavior": "English and Chinese hosts receive method.development-languages by default. Write programs in Rust, verify Rust formally with Verus and write scripts only in sh. Apply the same defaults to tests, helpers and temporary scripts.",
+      "behavior": "English and Chinese hosts receive method.development-languages by default. Write programs in Rust, verify Rust formally with Verus and write scripts only in sh. Apply the same defaults to tests, helpers and temporary scripts. The rule requires behavioral contracts on production Rust functions, strict Verus on the implementation in use and required merge checks.",
       "acceptance": [
         "Unless another language is specified, the default guide excludes Python and other languages, including Python for shell script tests.",
-        "Hosts can select or exclude method.development-languages independently of test.same-language."
+        "Hosts can select or exclude method.development-languages independently of test.same-language.",
+        "Both locales describe the full inventory, endpoint impact, source-bound external operations and rejection when a contract, proof dispatch, successful proof or original evidence is missing. Generating text does not execute checks."
       ],
       "requires": [
         "instructions/generate-host-guide"

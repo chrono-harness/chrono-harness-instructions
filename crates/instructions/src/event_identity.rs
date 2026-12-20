@@ -22,6 +22,32 @@ pub mod signed_event;
 
 verus! {
 
+pub open spec fn alphanumeric(b: u8) -> bool {
+    97 <= b <= 122 || 48 <= b <= 57
+}
+
+pub open spec fn permitted_name_byte(i: int, b: u8) -> bool {
+    alphanumeric(b) || i > 0 && (b == 46 || b == 95 || b == 45)
+}
+
+pub fn valid_name(bytes: &[u8], address: bool) -> (ok: bool)
+    ensures ok == (!address && 1 <= bytes.len() <= 100 &&
+        forall|i:int| 0 <= i < bytes.len() ==> permitted_name_byte(i, #[trigger] bytes@[i])),
+{
+    if address || bytes.len() == 0 || bytes.len() > 100 { return false; }
+    for i in 0..bytes.len()
+        invariant forall|j:int| 0 <= j < i ==> permitted_name_byte(j, #[trigger] bytes@[j]),
+    {
+        let b = bytes[i];
+        if !(b >= 97 && b <= 122 || b >= 48 && b <= 57 ||
+            i != 0 && (b == 45 || b == 46 || b == 95)) {
+            assert(!permitted_name_byte(i as int, bytes@[i as int]));
+            return false;
+        }
+    }
+    true
+}
+
 /// Select the legacy framed grammar from the start of the original Markdown bytes.
 pub fn uses_v3_frame(frame: &[u8]) -> (legacy: bool)
     ensures ({
