@@ -52,7 +52,7 @@
     },
     {
       "id": "method.development-languages",
-      "text": "By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default."
+      "text": "By default, develop only in Rust, formally verify Rust code with Verus, and write scripts only in `sh`. Apply the same defaults to tests, helper tools and one-off scripts. Do not use Python or other languages by default.\n\nGive every production Rust function a checkable behavioral postcondition. Use strict Verus to prove the implementation callers execute. Limit trusted boundaries to necessary external operations. Explain each boundary, bind it to the current source digest and retain behavior tests. Prove decisions and control flow. Check the full inventory at adoption and on registration changes. For ordinary changes select by impact at both endpoints. Require merge checks to reject missing or vacuous contracts, unscheduled proofs, proof failures and missing original evidence. Generating a guide does not run these checks."
     },
     {
       "id": "method.host-tools",
