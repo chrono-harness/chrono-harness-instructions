@@ -33,7 +33,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the release verifier
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
         with:
           version: 2026.11.12
           working_directory: .github/release
@@ -68,7 +68,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the release verifier
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
         with:
           version: 2026.11.12
           working_directory: .github/release
@@ -124,7 +124,7 @@ jobs:
           artifact-ids: ${{ fromJSON(needs.build.outputs.linux).id }},${{ fromJSON(needs.build.outputs.macos).id }}
           merge-multiple: true
       - name: Install the release verifier
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01
         with:
           version: 2026.11.12
           working_directory: .github/release
@@ -146,7 +146,7 @@ jobs:
     if: needs.publish.result == 'success' && needs.source.outputs.mode == 'stable'
     permissions:
       contents: write
-    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@bd6d51ce930c7cf1c9fd969d393beab45c929709
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@33beebf4331bbc6ea2cff63c95b8e42d9392b7fd
     with:
       binary: chrono-instructions
       tag: ${{ needs.source.outputs.tag }}
