@@ -106,7 +106,16 @@ On exit 0 require `authentication=verified` and the expected `principal`. Output
 <a id="查看普通事件的发起机器"></a>
 ### Identify the originating machine for ordinary events
 
-On the originating machine run `chrono-instructions machine` at the start of each session. Show the public name once in the first response. Omit `machine` from local ordinary event JSON for `event-format`. Both commands share a Rust resolver. A successful preview prints the name and one newline. The GitHub summary and `event-read` JSON carry that same value.
+At session start on the originating device, check `command -v chrono-instructions`. For a trusted standalone installation, run `chrono-instructions machine`. A mise shim can stop at a project's trust check before the program starts. For that installation, locate the installed program offline and call it directly.
+
+```sh
+dir=$(MISE_OFFLINE=1 mise --no-config where http:chrono-instructions) &&
+  "$dir/chrono-instructions" machine
+```
+
+Show the public name once in the first response. If lookup or execution fails, report the error and keep the name unknown. Never grant trust, install tools or guess a name for this step.
+
+Omit `machine` from local ordinary event JSON for `event-format`. Both commands share a Rust resolver. A successful preview prints the name and one newline. The GitHub summary and `event-read` JSON carry that same value.
 
 To override it, write a public alias such as `build-a` on one line in `~/.chrono-harness/machine`. A trailing LF or CRLF is optional. Unreadable, invalid or IP-like values exit 1 without echoing the input. Avoid real hostnames, domains and secrets. Configure the same alias for accounts sharing a public name.
 
