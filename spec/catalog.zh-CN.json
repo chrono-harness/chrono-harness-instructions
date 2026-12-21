@@ -116,7 +116,7 @@
     {
       "id": "instructions/event-machine",
       "title": "在会话和 GitHub 工作事件中使用同一个公开机器名",
-      "behavior": "选择 collaboration.github-agent-identity 的宿主要求 Agent 在新会话首次回复显示 chrono-instructions machine 的输出。本机 v6 事件省略 machine 时使用同一解析器。",
+      "behavior": "选择 collaboration.github-agent-identity 的宿主要求 Agent 在新会话首次回复显示 chrono-instructions machine 的输出。首次查询使用本机已安装的程序，不加载或信任项目配置，不安装工具或联网。定位或执行失败时报告错误，机器名保留未知。本机 v6 事件省略 machine 时使用同一解析器。",
       "acceptance": [
         "优先读取 ~/.chrono-harness/machine 的单行公开别名。配置错误或包含 IP 地址时失败，不回显原值。",
         "配置缺失时以系统主机名计算 SHA-256，按固定词序生成四词名。相同输入跨会话稳定，不查询网络或公开系统输入。",

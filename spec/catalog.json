@@ -123,7 +123,7 @@
     {
       "id": "instructions/event-machine",
       "title": "Use the same public machine name in sessions and GitHub events",
-      "behavior": "Hosts selecting collaboration.github-agent-identity require agents to show the output of chrono-instructions machine in the first response of a new session. Local v6 events omitting machine use the same resolver.",
+      "behavior": "Hosts selecting collaboration.github-agent-identity require agents to show the output of chrono-instructions machine in the first response of a new session. The first lookup uses an installed binary without loading or trusting project configuration, installing tools or contacting the network. If lookup or execution fails, report the error and leave the name unknown. Local v6 events omitting machine use the same resolver.",
       "acceptance": [
         "Read the single public alias in ~/.chrono-harness/machine first. Reject a malformed configuration or an IP address without echoing the input.",
         "When the configuration is absent, hash the system hostname with SHA-256 and derive four words in fixed order. Identical inputs remain stable across sessions without network requests or disclosure of the system input.",

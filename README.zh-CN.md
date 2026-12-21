@@ -115,7 +115,16 @@ gh api "repos/$OWNER/$REPO/issues/comments/$COMMENT_ID" | chrono-instructions ev
 
 ### 查看普通事件的发起机器
 
-新会话开始时，Agent 在发起机运行 `chrono-instructions machine`，把输出的公开名称在首次回复中显示一次。发布本机普通事件时，给 `event-format` 的 JSON 省略 `machine`。两个命令共用同一个 Rust 解析器。预览成功只输出名称和一个换行，GitHub 摘要和 `event-read` 的 JSON 显示相同名称。
+新会话开始时，在发起机用 `command -v chrono-instructions` 查看命令路径。可信的独立安装可直接运行 `chrono-instructions machine`。若命中 mise 的命令代理（shim），项目的信任检查可能在程序启动前阻断调用。此时离线定位已安装的程序，直接用绝对路径调用。
+
+```sh
+dir=$(MISE_OFFLINE=1 mise --no-config where http:chrono-instructions) &&
+  "$dir/chrono-instructions" machine
+```
+
+首次回复显示一次公开名称。定位或执行失败时说明错误，机器名保留未知。禁止为此授信、安装工具或猜测名称。
+
+发布本机普通事件时，给 `event-format` 的 JSON 省略 `machine`。两个命令共用同一个 Rust 解析器。预览成功只输出名称和一个换行，GitHub 摘要和 `event-read` 的 JSON 显示相同名称。
 
 要自定义，在用户主目录创建 `~/.chrono-harness/machine`，写一行公开别名，例如 `build-a`。可带一个 LF 或 CRLF。文件存在时优先使用，读取失败、内容无效或形似 IP 地址时退出 1，不回显原值。请勿写入真实主机名、域名或敏感数据。此值会公开，多个账户需要同名时使用相同配置。
 
