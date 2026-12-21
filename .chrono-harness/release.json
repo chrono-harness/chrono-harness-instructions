@@ -1,6 +1,6 @@
 {
   "kind": "binary",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "binary": "chrono-instructions",
   "build": ".chrono-harness/build-release.sh",
   "dependabot_pin": true,
