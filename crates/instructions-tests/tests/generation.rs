@@ -872,6 +872,75 @@ fn input_drift_before_commit_rolls_back_without_touching_the_external_edit() {
 }
 
 #[test]
+fn failed_publication_lists_only_installed_files_in_reverse_order_and_keeps_parents() {
+    let host = Host::new();
+    let root = fs::canonicalize(&host.root).unwrap();
+    let error = test_support::init_with_failure(&root, &host.method, &host.context, 3, Some(1))
+        .unwrap_err();
+    let context = root.join(CONTEXT);
+    let files = [
+        root.join(METHOD),
+        context.clone(),
+        root.join(".chrono-harness/instructions/catalog.json"),
+    ];
+    let expected = format!(
+        "{}: injected publication failure; published={files:?}; unrestored=[{context:?}]; recovery=",
+        root.join("CLAUDE.md").display()
+    );
+    assert!(error.starts_with(&expected), "{error}");
+    assert!(error.contains(&format!("{}: injected rollback failure", context.display())));
+    assert!(!error.contains("original retained at"));
+    assert_eq!(fs::read(context).unwrap(), fs::read(&host.context).unwrap());
+    assert!(!files[0].exists() && !files[2].exists());
+    assert!(!root.join(MANIFEST).exists());
+}
+
+#[test]
+fn changed_destinations_preserve_each_original_and_report_both_conflicts() {
+    thread_local! {
+        static ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+    fn change_guides(point: &str) {
+        if point == "published-4" {
+            let root = ROOT.with_borrow_mut(|p| p.take().unwrap());
+            fs::remove_file(root.join("AGENTS.md")).unwrap();
+            fs::write(root.join("AGENTS.md"), b"new owner").unwrap();
+            fs::write(root.join("CLAUDE.md"), b"changed guide").unwrap();
+        }
+    }
+    let host = Host::new();
+    host.write("CLAUDE.md", b"original");
+    host.write("AGENTS.md", b"original");
+    let root = fs::canonicalize(&host.root).unwrap();
+    ROOT.with_borrow_mut(|p| *p = Some(root.clone()));
+    let error =
+        test_support::init_with_checkpoint(&root, &host.method, &host.context, change_guides)
+            .unwrap_err();
+    let conflicts = [root.join("AGENTS.md"), root.join("CLAUDE.md")];
+    assert!(error.starts_with("published="), "{error}");
+    assert!(
+        error.contains(&format!("unrestored={conflicts:?}")),
+        "{error}"
+    );
+    let (_, retained) = error
+        .rsplit_once("; original staging retained at ")
+        .unwrap();
+    let mut previous = 0;
+    for i in [4, 3] {
+        let backup = Path::new(retained).join(format!("original-{i}"));
+        let at = error
+            .find(&format!("original retained at {}", backup.display()))
+            .unwrap();
+        assert!(at > previous, "{error}");
+        previous = at;
+        assert_eq!(fs::read(backup).unwrap(), b"original");
+    }
+    assert_eq!(host.read("AGENTS.md"), b"new owner");
+    assert_eq!(host.read("CLAUDE.md"), b"changed guide");
+    assert!(root.join(MANIFEST).is_file());
+}
+
+#[test]
 fn incomplete_rollback_identifies_exact_unrestored_path_and_retains_original() {
     let host = Host::new();
     host.write("AGENTS.md", "original host");

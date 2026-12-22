@@ -42,6 +42,21 @@ fn staged_limits_and_repair_outcomes() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn recovery_keeps_observation_failures_and_both_original_errors(first: u8, later: u8) {
+    use policy::transaction::*;
+    let missing = decide_repair(false, true, false, true, Ok::<bool, u8>(false), false);
+    let unreadable = decide_repair(true, true, false, true, Err(later), true);
+    let fresh = decide_repair(false, false, true, true, Ok::<bool, u8>(false), false);
+    assert(missing matches Ok(policy::Repair::Preserve));
+    assert(unreadable == Err::<policy::Repair, u8>(later));
+    assert(fresh matches Ok(policy::Repair::Restore));
+    let failed = outcome::<u8, u8>(Err(first), Err(later));
+    assert(failed == Outcome::<u8, u8>::Preserve(Some(first), later));
+    let committed = outcome::<u8, u8>(Ok(()), Err(later));
+    assert(committed == Outcome::<u8, u8>::Preserve(None, later));
+}
+
+#[cfg(verus_keep_ghost)]
 fn commit_observation_matches_only_the_complete_original_identity(
     identity: &[u8], other: &[u8], digest: &[u8; 32], changed: &[u8; 32],
 ) {
