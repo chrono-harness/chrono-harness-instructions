@@ -872,6 +872,98 @@ fn input_drift_before_commit_rolls_back_without_touching_the_external_edit() {
 }
 
 #[test]
+fn installation_rejects_changed_objects_before_overwriting_the_destination() {
+    thread_local! {
+        static INPUT: std::cell::RefCell<Option<(PathBuf, &'static str)>> = const { std::cell::RefCell::new(None) };
+    }
+    fn change(point: &str) {
+        INPUT.with_borrow_mut(|slot| {
+            let Some((root, kind)) = slot.as_ref() else {
+                return;
+            };
+            let target = root.join("CLAUDE.md");
+            match (*kind, point) {
+                ("new inode", "prepared") => {
+                    fs::rename(&target, root.join("saved")).unwrap();
+                    fs::write(&target, b"original").unwrap();
+                }
+                ("new bytes", "prepared") => fs::write(&target, b"external").unwrap(),
+                ("staged bytes", "prepared") => {
+                    let stage = fs::read_dir(root)
+                        .unwrap()
+                        .map(|e| e.unwrap().path())
+                        .find(|p| {
+                            p.file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with(".chrono-instructions-")
+                        })
+                        .unwrap();
+                    fs::write(stage.join("next-3"), b"unexpected").unwrap();
+                }
+                ("created parent", "published-dir-1") | ("existing parent", "prepared") => {
+                    let parent = root.join(".chrono-harness/instructions");
+                    fs::rename(&parent, root.join("moved")).unwrap();
+                    fs::create_dir(&parent).unwrap();
+                    fs::write(parent.join("external"), b"untouched").unwrap();
+                }
+                _ => return,
+            }
+            slot.take();
+        });
+    }
+    for kind in [
+        "new inode",
+        "new bytes",
+        "staged bytes",
+        "created parent",
+        "existing parent",
+    ] {
+        let host = Host::new();
+        let root = host.root.canonicalize().unwrap();
+        host.write("CLAUDE.md", b"original");
+        if kind == "existing parent" {
+            fs::create_dir_all(root.join(".chrono-harness/instructions")).unwrap();
+        }
+        INPUT.with_borrow_mut(|slot| *slot = Some((root.clone(), kind)));
+        let error = test_support::init_with_checkpoint(&root, &host.method, &host.context, change)
+            .unwrap_err();
+        assert!(INPUT.with_borrow(Option::is_none), "{kind}");
+        let reason = match kind {
+            "existing parent" => "original publication parent changed",
+            "created parent" => "created publication parent changed",
+            _ => "staging/destination drift",
+        };
+        assert!(error.contains(reason), "{kind}: {error}");
+        assert!(!root.join(MANIFEST).exists() && !root.join("AGENTS.md").exists());
+        assert_eq!(
+            host.read("CLAUDE.md"),
+            if kind == "new bytes" {
+                b"external"
+            } else {
+                b"original"
+            }
+        );
+        if kind.ends_with("parent") {
+            assert_eq!(
+                host.read(".chrono-harness/instructions/external"),
+                b"untouched"
+            );
+            assert!(!root.join(METHOD).exists());
+        } else if kind == "staged bytes" {
+            assert!(error.ends_with("unrestored=[]"), "{error}");
+        } else {
+            let (_, stage) = error
+                .rsplit_once("; original staging retained at ")
+                .unwrap();
+            let original = Path::new(stage).join("original-3");
+            assert!(error.contains(&format!("original retained at {}", original.display())));
+            assert_eq!(fs::read(original).unwrap(), b"original");
+        }
+    }
+}
+
+#[test]
 fn failed_publication_lists_only_installed_files_in_reverse_order_and_keeps_parents() {
     let host = Host::new();
     let root = fs::canonicalize(&host.root).unwrap();
