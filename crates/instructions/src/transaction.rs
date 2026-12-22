@@ -222,6 +222,61 @@ pub(crate) fn install_plan<T, E, C: FnOnce() -> Result<(), E>, F: Fn(bool, usize
     check_final()
 }
 
+pub(crate) struct ExternalInput {
+    pub requested: Vec<u8>,
+    pub resolved: Vec<u8>,
+    pub identity: String,
+    pub sha256: [u8; 32],
+    pub mode: u32,
+}
+
+/// The canonical path is part of the binding. Two names for a hard-linked
+/// file can have identical metadata and contents.
+pub(crate) fn external_matches(current: &ExternalInput, expected: &ExternalInput) -> (same: bool)
+    ensures same == (current.resolved@ == expected.resolved@
+        && encode_utf8(current.identity@) == encode_utf8(expected.identity@)
+        && current.mode == expected.mode && current.sha256@ == expected.sha256@),
+{
+    verified_bytes::equal(&current.resolved, &expected.resolved)
+        && same_observation(
+            (current.identity.as_str().as_bytes(), current.mode, Some(&current.sha256)),
+            (expected.identity.as_str().as_bytes(), expected.mode, Some(&expected.sha256)),
+        )
+}
+
+pub(crate) fn registered_object(actual: Option<Object>, digest: &[u8; 32])
+    -> (out: Result<Object, &'static str>)
+    ensures out == match actual {
+        None => Err("registered input disappeared"),
+        Some(o) => if o.bytes matches Some(hash) && hash@ == digest@ {
+            Ok(o)
+        } else { Err("registered input changed during preparation") },
+    },
+{
+    let Some(o) = actual else { return Err("registered input disappeared"); };
+    if !same_digest(o.bytes.as_ref(), Some(digest)) {
+        return Err("registered input changed during preparation");
+    }
+    Ok(o)
+}
+
+pub(crate) fn literal_alias(link: bool, actual: &Object, digest: &[u8; 32]) -> (valid: bool)
+    ensures valid == (link && (actual.bytes matches Some(hash) && hash@ == digest@)),
+{
+    link && same_digest(actual.bytes.as_ref(), Some(digest))
+}
+
+/// Missing entries are valid only for paths explicitly bound to absence.
+pub(crate) fn check_object<E>(read: Result<Option<Object>, E>, expected: Option<&Object>)
+    -> (out: Result<bool, E>)
+    ensures out == match read {
+        Err(e) => Err(e),
+        Ok(actual) => Ok(object_matches(observed(&actual), expected)),
+    },
+{
+    Ok(matches_object(read?.as_ref(), expected))
+}
+
 pub(crate) enum Undo { RetainParent, RenameBackup, RemoveFile, RemoveDirectory }
 
 pub(crate) fn undo(file: bool, backup: bool, pending_child: bool) -> (act: Undo)
@@ -558,15 +613,6 @@ impl Bindings {
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub(super) struct ExternalInput {
-    requested: Vec<u8>,
-    resolved: Vec<u8>,
-    identity: String,
-    sha256: [u8; 32],
-    mode: u32,
-}
-
-#[cfg(not(verus_keep_ghost))]
 // verus-boundary 7455d7a162a263db3c19a71350d25bf859c475a3a78c158ecf72fd0c811f0866 Canonicalize a supplied OS path and retain its bytes and metadata across the read.
 pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), String> {
     let requested = if path.is_absolute() {
@@ -599,7 +645,7 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 68040468603255c68cbc5eaf1d0b248e59501fba707219cc79707e713c21c643 Read registered files, outputs and symlinks for same_digest and Object equality.
+// verus-boundary d9e0124587d7ecaf0b57c5b6357acc95a5382e2fe9c82523788c17d16e5cf70c Read paths and retain objects admitted by registered_object, check_object and literal_alias.
 pub(super) fn bind_inputs(
     root: &Path,
     inputs: BTreeMap<String, [u8; 32]>,
@@ -609,14 +655,8 @@ pub(super) fn bind_inputs(
     let mut bound = Bindings::default();
     for (name, digest) in inputs {
         let path = target(root, &name)?;
-        let object =
-            observe(&path)?.ok_or_else(|| super::error(&path, "registered input disappeared"))?;
-        if !same_digest(object.bytes.as_ref(), Some(&digest)) {
-            return Err(super::error(
-                &path,
-                "registered input changed during preparation",
-            ));
-        }
+        let object = registered_object(observe(&path)?, &digest)
+            .map_err(|message| super::error(&path, message))?;
         bound.inputs.insert(name, object);
     }
     for change in unchanged {
@@ -625,7 +665,7 @@ pub(super) fn bind_inputs(
             bytes: Some(sha256(&b.bytes)),
             mode: b.permissions.mode() & 0o777,
         });
-        if observe(&change.path)? != expected {
+        if !check_object(observe(&change.path), expected.as_ref())? {
             return Err(super::error(
                 &change.path,
                 "unchanged destination changed during preparation",
@@ -638,11 +678,10 @@ pub(super) fn bind_inputs(
     if alias {
         let path = root.join("AGENTS.md");
         let expected = observe(&path)?.ok_or("literal alias disappeared during preparation")?;
-        if !fs::symlink_metadata(&path)
+        let link = fs::symlink_metadata(&path)
             .map_err(|e| e.to_string())?
-            .is_symlink()
-            || !same_digest(expected.bytes.as_ref(), Some(&sha256(b"CLAUDE.md")))
-        {
+            .is_symlink();
+        if !literal_alias(link, &expected, &sha256(b"CLAUDE.md")) {
             return Err(super::error(
                 &path,
                 "literal alias changed during preparation",
@@ -911,11 +950,11 @@ fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e11ff43562dd7da8bd13e0b8db8bfcd5f4dac898ac0db24326a8de185d7c3c98 Read retained path bindings and compare digests and external same_observation evidence.
+// verus-boundary fa4a1abe980915deb9e4252d684e530d2185fc6114393c8e9e9821250ac14901 Reopen retained paths for check_object and external_matches before and after installation.
 fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
     for (name, expected) in &bindings.inputs {
         let path = target(root, name)?;
-        if observe(&path)?.as_ref() != Some(expected) {
+        if !check_object(observe(&path), Some(expected))? {
             return Err(super::error(
                 &path,
                 "registered input changed after preparation",
@@ -924,7 +963,7 @@ fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
     }
     for (name, expected) in &bindings.unchanged {
         let path = target(root, name)?;
-        if observe(&path)? != *expected {
+        if !check_object(observe(&path), expected.as_ref())? {
             return Err(super::error(
                 &path,
                 "unchanged destination or literal alias changed",
@@ -934,20 +973,7 @@ fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
     for external in &bindings.external {
         let requested = PathBuf::from(std::ffi::OsString::from_vec(external.requested.clone()));
         let (_, observed) = external_input(&requested)?;
-        if !verified_bytes::equal(&observed.resolved, &external.resolved)
-            || !same_observation(
-                (
-                    observed.identity.as_bytes(),
-                    observed.mode,
-                    Some(&observed.sha256),
-                ),
-                (
-                    external.identity.as_bytes(),
-                    external.mode,
-                    Some(&external.sha256),
-                ),
-            )
-        {
+        if !external_matches(&observed, external) {
             return Err(super::error(
                 &requested,
                 "external input changed after preparation",
