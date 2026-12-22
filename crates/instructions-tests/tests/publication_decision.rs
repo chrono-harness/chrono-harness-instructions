@@ -290,16 +290,43 @@ fn expect_true(actual: bool)
     if !actual { panic!(); }
 }
 
+#[cfg(verus_keep_ghost)]
 fn failing_output_takes_priority_over_every_cli_or_log_result(business: u8, error: Option<u64>) {
     let (exit, message) = policy::finish_cli(false, error, business);
     assert(exit == 1 && message.is_none());
 }
 
+#[cfg(verus_keep_ghost)]
 fn written_output_preserves_the_business_exit_or_original_logging_error(business: u8, id: u64) {
     let (ok, untouched) = policy::finish_cli::<u64>(true, None, business);
     assert(ok == business && untouched.is_none());
     let (failed, original) = policy::finish_cli(true, Some(id), business);
     assert(failed == 2 && original == Some(id));
+}
+
+#[cfg(verus_keep_ghost)]
+fn failed_logging_keeps_the_first_error_and_reports_only_the_owners_code(
+    business: u8, first: u64, second: u64,
+) {
+    use policy::runtime_log::{Delivery, Startup, finish_session, startup_failure};
+    let handled = startup_failure(first, Ok(Some(2)));
+    assert(handled == Startup::<u64>::Reported);
+    let start = startup_failure(first, Ok(None));
+    assert(start == Startup::Rejected(None, first));
+    let lost = startup_failure(first, Err(second));
+    assert(lost == Startup::WaitFailed(second));
+    let both = finish_session(business, Err(first),
+        || -> (r: Result<Option<i32>, u64>) ensures r == Err::<Option<i32>, u64>(second),
+        { Err(second) });
+    assert(both == Err::<u8, Delivery<u64>>(Delivery::Transport(first)));
+    let wait_only = finish_session(business, Ok(()),
+        || -> (r: Result<Option<i32>, u64>) ensures r == Err::<Option<i32>, u64>(second),
+        { Err(second) });
+    assert(wait_only == Err::<u8, Delivery<u64>>(Delivery::Transport(second)));
+    let signal = finish_session(business, Ok(()),
+        || -> (r: Result<Option<i32>, u64>) ensures r == Ok::<Option<i32>, u64>(None),
+        { Ok(None) });
+    assert(signal == Err::<u8, Delivery<u64>>(Delivery::Unexpected(None)));
 }
 
 #[cfg(verus_keep_ghost)]

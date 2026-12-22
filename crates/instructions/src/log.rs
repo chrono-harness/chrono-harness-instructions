@@ -13,6 +13,24 @@ pub(crate) fn reported(status: Option<i32>) -> (handled: bool)
     ensures handled == (status == Some(2i32)),
 { matches!(status, Some(2)) }
 
+/// The logging owner reports its own startup failure on status 2.
+/// A failed wait cannot establish that the owner emitted a diagnostic.
+pub(crate) enum Startup<E> { Reported, WaitFailed(E), Rejected(Option<i32>, E) }
+
+pub(crate) fn startup_failure<E>(ready: E, joined: Result<Option<i32>, E>) -> (out: Startup<E>)
+    ensures out == match joined {
+        Err(e) => Startup::WaitFailed(e),
+        Ok(status) => if status == Some(2i32) { Startup::Reported }
+            else { Startup::Rejected(status, ready) },
+    },
+{
+    match joined {
+        Err(e) => Startup::WaitFailed(e),
+        Ok(status) if reported(status) => Startup::Reported,
+        Ok(status) => Startup::Rejected(status, ready),
+    }
+}
+
 /// A completed logging session returns the business code or the owner's failure code.
 pub fn session_exit(business: u8, status: Option<i32>) -> (exit: Option<u8>)
     ensures exit == if status == Some(business as i32) { Some(business) }
@@ -22,6 +40,37 @@ pub fn session_exit(business: u8, status: Option<i32>) -> (exit: Option<u8>)
         Some(code) if code == business as i32 => Some(business),
         Some(2) => Some(2),
         _ => None,
+    }
+}
+
+pub(crate) enum Delivery<E> { Transport(E), Unexpected(Option<i32>) }
+
+/// The sender has already closed the pipe. Always join before returning,
+/// including when the write itself failed. Keep the first transport error.
+pub(crate) fn finish_session<E, W: FnOnce() -> Result<Option<i32>, E>>(
+    business: u8, sent: Result<(), E>, wait: W,
+) -> (out: Result<u8, Delivery<E>>)
+    requires wait.requires(()),
+    ensures exists|joined: Result<Option<i32>, E>| #[trigger] wait.ensures((), joined)
+        && out == match sent {
+            Err(e) => Err(Delivery::Transport(e)),
+            Ok(()) => match joined {
+                Err(e) => Err(Delivery::Transport(e)),
+                Ok(status) => if status == Some(business as i32) { Ok(business) }
+                    else if status == Some(2i32) { Ok(2u8) }
+                    else { Err(Delivery::Unexpected(status)) },
+            },
+        },
+{
+    let joined = wait();
+    assert(wait.ensures((), joined));
+    if let Err(e) = sent { return Err(Delivery::Transport(e)); }
+    match joined {
+        Err(e) => Err(Delivery::Transport(e)),
+        Ok(status) => match session_exit(business, status) {
+            Some(code) => Ok(code),
+            None => Err(Delivery::Unexpected(status)),
+        },
     }
 }
 
@@ -109,7 +158,7 @@ mod native {
         Ok(Some(command))
     }
 
-    // verus-boundary 5a944671573704c5c7779a3596e25fafa32f62fc9dd0d1942934c8e0ba4c269e Own child pipes and join after startup or delivery, using reported and session_exit.
+    // verus-boundary 1c7913baf07410ae435389fa17c15ddcf609edc9e6dc3b7303fb45c411df617a Own the pipes and render the startup_failure and finish_session results.
     pub(crate) fn communicate(
         input: impl Write,
         output: impl Read,
@@ -118,10 +167,10 @@ mod native {
     ) -> Result<Completed, StartError> {
         if let Err(error) = ready(output) {
             drop(input);
-            return match wait()? {
-                // The logging owner has already written its startup diagnostic to stderr.
-                status if super::reported(status) => Err(StartError::Reported),
-                status => {
+            return match super::startup_failure(error, wait()) {
+                super::Startup::Reported => Err(StartError::Reported),
+                super::Startup::WaitFailed(error) => Err(error.into()),
+                super::Startup::Rejected(status, error) => {
                     Err(io::Error::other(format!("chrono-diagnostics {status:?}: {error}")).into())
                 }
             };
@@ -129,13 +178,13 @@ mod native {
         let result = work();
         // Close stdin before joining even if the diagnostic or terminal message cannot be sent.
         let sent = complete(input, &result.stderr, result.exit_code);
-        let status = wait();
-        let exit = sent.and_then(|()| {
-            let status = status?;
-            super::session_exit(result.exit_code, status).ok_or_else(|| {
-                io::Error::other(format!("unexpected chrono-diagnostics status {status:?}"))
-            })
-        });
+        let exit =
+            super::finish_session(result.exit_code, sent, wait).map_err(|error| match error {
+                super::Delivery::Transport(error) => error,
+                super::Delivery::Unexpected(status) => {
+                    io::Error::other(format!("unexpected chrono-diagnostics status {status:?}"))
+                }
+            });
         Ok((result, exit))
     }
 

@@ -1449,6 +1449,30 @@ fn public_log_session_preserves_command_streams_and_joins_every_started_process(
     assert!(joined.get());
     assert_eq!(out.stdout, release_version_line());
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+
+    // A failed wait is observable unless the earlier write already failed.
+    let waits = Cell::new(0);
+    let failed_wait = || {
+        waits.set(waits.get() + 1);
+        Err(io::Error::from(io::ErrorKind::Interrupted))
+    };
+    let work = || dispatch(&["--version".into()]);
+    let failed_start = command_log::communicate(Vec::new(), &b""[..], failed_wait, || {
+        panic!("business started before ready")
+    });
+    assert!(
+        matches!(failed_start, Err(command_log::StartError::Transport(error))
+        if error.kind() == io::ErrorKind::Interrupted)
+    );
+    let (_, waited) = command_log::communicate(Vec::new(), &ack[..], failed_wait, work)
+        .ok()
+        .unwrap();
+    assert_eq!(waited.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    let (_, first) = command_log::communicate(Closed, &ack[..], failed_wait, work)
+        .ok()
+        .unwrap();
+    assert_eq!(first.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(waits.get(), 3);
 }
 
 #[cfg(unix)]
