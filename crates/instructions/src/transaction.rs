@@ -4,6 +4,8 @@ use crate::verified_bytes;
 #[cfg(verus_keep_ghost)]
 #[path = "verified_bytes.rs"]
 mod verified_bytes;
+#[cfg(verus_keep_ghost)]
+use super::{Repair, repair};
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
@@ -67,16 +69,139 @@ pub(crate) fn undo(file: bool, backup: bool, pending_child: bool) -> (act: Undo)
     else { Undo::RemoveDirectory }
 }
 
-pub(crate) enum Outcome { Published, RolledBack, Preserve }
+pub(crate) enum Outcome<P, E> { Published, RolledBack(E, P), Preserve(Option<E>, E) }
 
-pub(crate) fn outcome(committed: bool, settled: bool) -> (out: Outcome)
-    ensures (out is Published) == (committed && settled),
-        (out is RolledBack) == (!committed && settled),
-        (out is Preserve) == !settled,
+pub(crate) fn outcome<P, E>(publication: Result<(), E>, settlement: Result<P, E>)
+    -> (out: Outcome<P, E>)
+    ensures out == match (publication, settlement) {
+        (Ok(()), Ok(_)) => Outcome::Published,
+        (Err(first), Ok(paths)) => Outcome::RolledBack(first, paths),
+        (Ok(()), Err(reason)) => Outcome::Preserve(None, reason),
+        (Err(first), Err(reason)) => Outcome::Preserve(Some(first), reason),
+    },
 {
-    if !settled { Outcome::Preserve }
-    else if committed { Outcome::Published }
-    else { Outcome::RolledBack }
+    match settlement {
+        Err(reason) => Outcome::Preserve(publication.err(), reason),
+        Ok(paths) => match publication {
+            Err(first) => Outcome::RolledBack(first, paths),
+            Ok(()) => Outcome::Published,
+        },
+    }
+}
+
+/// An unreadable backup is an observation failure even if no undo would follow.
+pub(crate) fn decide_repair<E>(original: bool, has_backup: bool, matches_backup: bool,
+    installed: bool, backup: Result<bool, E>, committed: bool) -> (out: Result<Repair, E>)
+    ensures ({
+        let before = original || (has_backup && matches_backup);
+        match backup {
+            Err(e) => out == Err::<Repair, E>(e),
+            Ok(ready) => match out {
+                Err(_) => false,
+                Ok(action) =>
+                    (action is Leave) == (if committed { installed } else { before })
+                    && (action is Restore) == (!committed && !before && installed && (!has_backup || ready))
+                    && (action is Preserve) == (if committed { !installed }
+                        else { !before && (!installed || (has_backup && !ready)) }),
+            },
+        }
+    }),
+{
+    let ready = backup?;
+    let before = prior_state(original, has_backup, matches_backup);
+    Ok(repair(before, installed, !has_backup || ready, committed))
+}
+
+pub(crate) struct Settlement<P, E> {
+    pub published: Vec<P>,
+    pub unrestored: Vec<P>,
+    pub recovery: Vec<E>,
+}
+
+/// Report installed files even if the later restore fails. Keep backup and
+/// error messages adjacent, in the order the caller needs for recovery.
+pub(crate) fn record<P, E>(mut receipt: Settlement<P, E>, file: bool, installed: bool,
+    path: P, failure: Option<(P, Option<E>, E)>) -> (out: Settlement<P, E>)
+    ensures
+        out.published@ == if installed && file { receipt.published@.push(path) } else { receipt.published@ },
+        match failure {
+            None => out.unrestored@ == receipt.unrestored@ && out.recovery@ == receipt.recovery@,
+            Some((target, original, error)) => out.unrestored@ == receipt.unrestored@.push(target)
+                && out.recovery@ == match original {
+                    Some(note) => receipt.recovery@.push(note).push(error),
+                    None => receipt.recovery@.push(error),
+                },
+        },
+{
+    if installed && file { receipt.published.push(path); }
+    if let Some((target, original, error)) = failure {
+        if let Some(note) = original { receipt.recovery.push(note); }
+        receipt.recovery.push(error);
+        receipt.unrestored.push(target);
+    }
+    receipt
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn visits<T, S, F: Fn(S, bool, usize, &T) -> S>(start: S, rows: Seq<T>,
+    file: bool, visit: &F, states: Seq<S>) -> bool
+{
+    0 < states.len() <= rows.len() + 1 && states[0] == start &&
+        forall|i: int| 0 <= i < states.len() - 1 ==>
+            #[trigger] visit.ensures((states[i], file, (rows.len()-1-i) as usize,
+                &rows[rows.len()-1-i]), states[i+1])
+}
+
+/// Continue through every earlier entry, including after an unsuccessful restore.
+fn reverse_group<T, S, F: Fn(S, bool, usize, &T) -> S>(start: S, rows: &[T],
+    file: bool, visit: &F) -> (out: S)
+    requires forall|s: S, f: bool, i: usize, row: &T| visit.requires((s, f, i, row)),
+    ensures exists|states: Seq<S>| #[trigger] visits(start, rows@, file, visit, states)
+        && states.len() == rows.len() + 1 && states.last() == out,
+{
+    let mut state = start;
+    let ghost mut states = seq![start];
+    let mut n = rows.len();
+    while n > 0
+        invariant n <= rows.len(), states.len() + n == rows.len() + 1, states.last() == state,
+            visits(start, rows@, file, visit, states),
+            forall|s: S, f: bool, i: usize, row: &T| visit.requires((s, f, i, row)),
+        decreases n,
+    {
+        n -= 1;
+        let next = visit(state, file, n, &rows[n]);
+        proof {
+            let prev = states;
+            states = prev.push(next);
+            assert forall|i: int| 0 <= i < states.len()-1 implies
+                #[trigger] visit.ensures((states[i], file, (rows.len()-1-i) as usize,
+                    &rows@[rows.len()-1-i]), states[i+1]) by {
+                if i < prev.len()-1 {
+                    assert(visit.ensures((prev[i], file, (rows.len()-1-i) as usize,
+                        &rows@[rows.len()-1-i]), prev[i+1]));
+                }
+            }
+        }
+        state = next;
+    }
+    state
+}
+
+pub(crate) fn settle<T, P, E, F>(files: &[T], directories: &[T], visit: F)
+    -> (out: Result<Vec<P>, Settlement<P, E>>)
+    where F: Fn(Settlement<P, E>, bool, usize, &T) -> Settlement<P, E>,
+    requires forall|s: Settlement<P, E>, f: bool, i: usize, row: &T| visit.requires((s, f, i, row)),
+    ensures exists|a: Seq<Settlement<P, E>>, b: Seq<Settlement<P, E>>|
+        #[trigger] visits(a[0], files@, true, &visit, a)
+        && #[trigger] visits(a.last(), directories@, false, &visit, b)
+        && a[0].published@.len() == 0 && a[0].unrestored@.len() == 0 && a[0].recovery@.len() == 0
+        && a.len() == files.len()+1 && b.len() == directories.len()+1
+        && out == if b.last().unrestored@.len() == 0 { Ok(b.last().published) } else { Err(b.last()) },
+{
+    let empty = Settlement { published: Vec::new(), unrestored: Vec::new(), recovery: Vec::new() };
+    let first = reverse_group(empty, files, true, &visit);
+    let last = reverse_group(first, directories, false, &visit);
+    if last.unrestored.is_empty() { Ok(last.published) } else { Err(last) }
 }
 
 pub(crate) fn prior_state(original: bool, backup: bool, matches_backup: bool) -> (before: bool)
@@ -716,7 +841,7 @@ fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 51f9bad830b0948774c1da5f17f766e9a91c70e4475580d0527fd4c38c102653 Observe files and backups and execute the prior_state, repair and undo decisions through OS calls.
+// verus-boundary ec29817120389bb53dd82ed4a0347309430af78fca80cbad8677d3640a1efc82 Supply filesystem observations to settle and decide_repair, execute undo, and render the paths and OS errors recorded by record.
 fn settle_effects(
     root: &Path,
     directory: &Path,
@@ -724,28 +849,32 @@ fn settle_effects(
     committed: bool,
     fault: &Fault,
 ) -> Result<Vec<PathBuf>, String> {
-    let mut unrestored = Vec::new();
-    let mut recovery = Vec::new();
-    let mut published = Vec::new();
-    for (entries, is_file) in [(&plan.files, true), (&plan.directories, false)] {
-        for (i, entry) in entries.iter().enumerate().rev() {
+    settle(
+        &plan.files,
+        &plan.directories,
+        |receipt, is_file, i, entry| {
             let path = root.join(&entry.target);
             let backup = directory.join(format!("original-{i}"));
+            let mut installed = false;
             let action: Result<(), String> = (|| {
                 let path = target(root, &entry.target)?;
                 check_parents(root, plan, &path)?;
                 let current = observe(&path)?;
-                let before = prior_state(
+                installed = current.as_ref() == Some(&entry.next);
+                let observed = match &entry.backup {
+                    None => Ok(false),
+                    Some(expected) => {
+                        observe(&backup).map(|found| found.as_ref() == Some(expected))
+                    }
+                };
+                match decide_repair(
                     current == entry.before,
                     entry.backup.is_some(),
                     current == entry.backup,
-                );
-                let installed = current.as_ref() == Some(&entry.next);
-                if installed && is_file {
-                    published.push(path.clone());
-                }
-                let ready = entry.backup.is_none() || observe(&backup)? == entry.backup;
-                match repair(before, installed, ready, committed) {
+                    installed,
+                    observed,
+                    committed,
+                )? {
                     Repair::Leave => Ok(()),
                     Repair::Preserve => {
                         Err("destination or original identity/content drift; preserve it".into())
@@ -757,7 +886,11 @@ fn settle_effects(
                         match undo(
                             is_file,
                             entry.backup.is_some(),
-                            !is_file && unrestored.iter().any(|p: &PathBuf| p.starts_with(&path)),
+                            !is_file
+                                && receipt
+                                    .unrestored
+                                    .iter()
+                                    .any(|p: &PathBuf| p.starts_with(&path)),
                         ) {
                             Undo::RetainParent => return Ok(()),
                             Undo::RenameBackup => fs::rename(&backup, &path),
@@ -775,22 +908,27 @@ fn settle_effects(
                     }
                 }
             })();
-            if let Err(error) = action {
-                if entry.backup.is_some() && backup.is_file() {
-                    recovery.push(format!("original retained at {}", backup.display()));
-                }
-                recovery.push(format!("{}: {error}", path.display()));
-                unrestored.push(path);
-            }
-        }
-    }
-    if unrestored.is_empty() {
-        Ok(published)
-    } else {
-        Err(format!(
-            "published={published:?}; unrestored={unrestored:?}; recovery={recovery:?}"
-        ))
-    }
+            let failure = action.err().map(|error| {
+                let original = (entry.backup.is_some() && backup.is_file())
+                    .then(|| format!("original retained at {}", backup.display()));
+                (
+                    path.clone(),
+                    original,
+                    format!("{}: {error}", path.display()),
+                )
+            });
+            record(receipt, is_file, installed, path, failure)
+        },
+    )
+    .map_err(
+        |Settlement {
+             published,
+             unrestored,
+             recovery,
+         }| {
+            format!("published={published:?}; unrestored={unrestored:?}; recovery={recovery:?}")
+        },
+    )
 }
 
 // The advisory lock belongs to the host directory. Explicit unlock also
@@ -807,7 +945,7 @@ impl Drop for HostLock {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4de432156988e1a95cb179ba522251ae5c824268a063a332394ce4301fc893a1 Lock the host, allocate the staging directory and publish or retain it according to outcome.
+// verus-boundary fb51c0b8917c6f46f6c53282637f3aeeba72e97ffc43f5c78e7a8df24ca90b0b Lock the host, allocate the staging directory and publish or retain it according to outcome.
 pub(super) fn run(
     host: &Path,
     fault: Fault,
@@ -839,20 +977,14 @@ pub(super) fn run(
     fault.at("prepared")?;
     let publication = install(&root, &plan, stage.path(), &fault);
     let settlement = settle_effects(&root, stage.path(), &plan, publication.is_ok(), &fault);
-    match outcome(publication.is_ok(), settlement.is_ok()) {
+    match outcome(publication, settlement) {
         Outcome::Published => {}
-        Outcome::RolledBack => {
-            let err = publication.unwrap_err();
-            let published = settlement.unwrap();
+        Outcome::RolledBack(err, published) => {
             return Err(format!("{err}; published={published:?}; unrestored=[]"));
         }
-        Outcome::Preserve => {
+        Outcome::Preserve(first, reason) => {
             let retained = stage.keep();
-            let prefix = publication
-                .err()
-                .map(|e| format!("{e}; "))
-                .unwrap_or_default();
-            let reason = settlement.unwrap_err();
+            let prefix = first.map(|e| format!("{e}; ")).unwrap_or_default();
             return Err(format!(
                 "{prefix}{reason}; original staging retained at {}",
                 retained.display()
