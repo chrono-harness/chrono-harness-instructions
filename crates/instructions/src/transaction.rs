@@ -29,6 +29,46 @@ pub(crate) fn read_object(file: bool, links: u64, symlink: bool, directory: bool
     else { ReadObject::Reject }
 }
 
+pub(crate) type Stamp = (u64, i64, i64, i64, i64, u32, u64);
+
+/// Directory timestamps can change when we install a child. Their identity
+/// must still match. A changed identity takes precedence over a later stat.
+pub(crate) fn stable_read<E, F: FnOnce() -> Result<Stamp, E>>(
+    before: &str, after: &str, initial: Stamp, directory: bool, restat: F,
+) -> (out: Result<bool, E>)
+    requires restat.requires(()),
+    ensures if encode_utf8(before@) != encode_utf8(after@) { out == Ok(false) }
+        else if directory { out == Ok(true) }
+        else { exists|result: Result<Stamp, E>| #[trigger] restat.ensures((), result)
+            && out == match result {
+                Err(e) => Err(e),
+                Ok(last) => Ok(initial == last),
+            } },
+{
+    if !verified_bytes::equal(before.as_bytes(), after.as_bytes()) { return Ok(false); }
+    if directory { return Ok(true); }
+    let result = restat();
+    assert(restat.ensures((), result));
+    let last = result?;
+    Ok(initial.0 == last.0 && initial.1 == last.1 && initial.2 == last.2
+        && initial.3 == last.3 && initial.4 == last.4 && initial.5 == last.5
+        && initial.6 == last.6)
+}
+
+pub(crate) fn retained_mode(raw: u32) -> (bits: u32)
+    ensures bits == raw & 0o777u32,
+{ raw & 0o777 }
+
+pub(crate) fn regular_input(file: bool, links: u64) -> (out: Result<(), &'static str>)
+    ensures out == if !file { Err("expected a regular file (aliases are not supported here)") }
+        else if links != 1 { Err("hard-linked retained files/outputs are unsupported") }
+        else { Ok(()) },
+{
+    if !file { return Err("expected a regular file (aliases are not supported here)"); }
+    if links != 1 { return Err("hard-linked retained files/outputs are unsupported"); }
+    Ok(())
+}
+
 pub(crate) fn unchanged_content(before: Option<&[u8]>, after: Option<&[u8]>) -> (same: bool)
     ensures same == match (before, after) {
         (Some(a), Some(b)) => a@ == b@,
@@ -613,7 +653,7 @@ impl Bindings {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7455d7a162a263db3c19a71350d25bf859c475a3a78c158ecf72fd0c811f0866 Canonicalize a supplied OS path and retain its bytes and metadata across the read.
+// verus-boundary d1a3192b131d08f766b4d934ec9df1330dd7456a98acd0c5aa704af6a0059bc8 Canonicalize the external path and pass identity and metadata to stable_read.
 pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), String> {
     let requested = if path.is_absolute() {
         path.to_path_buf()
@@ -629,9 +669,11 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
     }
     let id = identity(&resolved)?;
     let bytes = fs::read(&resolved).map_err(|e| super::error(path, e))?;
-    if identity(&resolved)? != id
-        || stamp(&fs::metadata(&resolved).map_err(|e| e.to_string())?) != stamp(&meta)
-    {
+    if !stable_read(&id, &identity(&resolved)?, stamp(&meta), false, || {
+        fs::metadata(&resolved)
+            .map(|m| stamp(&m))
+            .map_err(|e| e.to_string())
+    })? {
         return Err(super::error(path, "external input changed while reading"));
     }
     let binding = ExternalInput {
@@ -639,13 +681,13 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
         resolved: resolved.as_os_str().as_bytes().to_vec(),
         identity: id,
         sha256: sha256(&bytes),
-        mode: mode(&meta),
+        mode: retained_mode(meta.mode()),
     };
     Ok((bytes, binding))
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d9e0124587d7ecaf0b57c5b6357acc95a5382e2fe9c82523788c17d16e5cf70c Read paths and retain objects admitted by registered_object, check_object and literal_alias.
+// verus-boundary 87571271163ee8fd6fc707be7a0f73dafb985951b5e15b1ed2917eea7de24979 Read paths and retain objects admitted by registered_object, check_object and literal_alias.
 pub(super) fn bind_inputs(
     root: &Path,
     inputs: BTreeMap<String, [u8; 32]>,
@@ -663,7 +705,7 @@ pub(super) fn bind_inputs(
         let expected = change.before.as_ref().map(|b| Object {
             identity: b.identity.clone(),
             bytes: Some(sha256(&b.bytes)),
-            mode: b.permissions.mode() & 0o777,
+            mode: retained_mode(b.permissions.mode()),
         });
         if !check_object(observe(&change.path), expected.as_ref())? {
             return Err(super::error(
@@ -709,14 +751,8 @@ impl PartialEq for Object {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary adc5d0c3c09060e3dc97dc0abaddfdd214c44c012a50ed492baea09e68d94c09 Read Unix permission bits from Metadata.
-fn mode(meta: &fs::Metadata) -> u32 {
-    meta.mode() & 0o777
-}
-
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary ac71d36d1d7c9c7a4e6f4525f5a6f955458f23e121c619be3dd763dee4c10c8c Read the filesystem timestamps, size, mode and link count for change detection.
-fn stamp(meta: &fs::Metadata) -> (u64, i64, i64, i64, i64, u32, u64) {
+// verus-boundary b479746cb993f2f2d0706a9d3b0dd5c76290ecdc6917121451e91821c41f36d7 Read the filesystem timestamps, size, mode and link count for change detection.
+pub(super) fn stamp(meta: &fs::Metadata) -> Stamp {
     (
         meta.len(),
         meta.mtime(),
@@ -729,7 +765,7 @@ fn stamp(meta: &fs::Metadata) -> (u64, i64, i64, i64, i64, u32, u64) {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4ff8b217e3ad652fdc019f986d3e54686b6a05b8028463201268cf00181280c9 Read the object selected by read_object and retain its identity and digest.
+// verus-boundary 0e4145225abe6782fb3f51e1730668616fe7cc551c9ff17e1d2e88f9a85dca84 Read the object selected by read_object and supply its metadata to stable_read.
 fn observe(path: &Path) -> Result<Option<Object>, String> {
     let Some(meta) = super::metadata(path)? else {
         return Ok(None);
@@ -756,10 +792,11 @@ fn observe(path: &Path) -> Result<Option<Object>, String> {
             ));
         }
     };
-    if identity(path)? != id
-        || (!meta.is_dir()
-            && stamp(&fs::symlink_metadata(path).map_err(|e| e.to_string())?) != stamp(&meta))
-    {
+    if !stable_read(&id, &identity(path)?, stamp(&meta), meta.is_dir(), || {
+        fs::symlink_metadata(path)
+            .map(|m| stamp(&m))
+            .map_err(|e| e.to_string())
+    })? {
         return Err(super::error(
             path,
             "publication object identity/content changed during read",
@@ -768,7 +805,7 @@ fn observe(path: &Path) -> Result<Option<Object>, String> {
     Ok(Some(Object {
         identity: id,
         bytes,
-        mode: mode(&meta),
+        mode: retained_mode(meta.mode()),
     }))
 }
 
@@ -817,7 +854,7 @@ fn target(root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 144024a2e3cf4901bb8ba6c49c58386afc9084d09485499636ab71b417ed69c0 Create staged objects and backups after reserve admits all byte observations.
+// verus-boundary dd557459f5991088e89784b8d948650426161a286714ea74fd87ce68dd24ab44 Create staged objects and backups after reserve admits all byte observations.
 fn build_plan(
     root: &Path,
     directory: &Path,
@@ -873,7 +910,7 @@ fn build_plan(
         let before = change.before.as_ref().map(|b| Object {
             identity: b.identity.clone(),
             bytes: Some(sha256(&b.bytes)),
-            mode: b.permissions.mode() & 0o777,
+            mode: retained_mode(b.permissions.mode()),
         });
         if observe(&target(root, &name)?)? != before {
             return Err(super::error(
@@ -886,7 +923,9 @@ fn build_plan(
             After::Regular(bytes) => write(
                 &next,
                 &bytes,
-                change.permissions.map_or(0o600, |p| p.mode() & 0o777),
+                change
+                    .permissions
+                    .map_or(0o600, |p| retained_mode(p.mode())),
             )?,
             After::RelativeAlias => {
                 symlink("CLAUDE.md", &next).map_err(|e| super::error(&next, e))?
@@ -894,7 +933,11 @@ fn build_plan(
         }
         let backup = if let Some(before) = change.before {
             let path = directory.join(format!("original-{i}"));
-            write(&path, &before.bytes, before.permissions.mode() & 0o777)?;
+            write(
+                &path,
+                &before.bytes,
+                retained_mode(before.permissions.mode()),
+            )?;
             observe(&path)?
         } else {
             None
