@@ -160,6 +160,40 @@ pub(crate) fn installation<E, F: FnOnce() -> Result<Option<Object>, E>>(
     Ok(install_mode(before.is_some(), unchanged, matches_object(found.as_ref(), Some(next))))
 }
 
+/// Backups are separate files. Their bytes and permissions must match the
+/// destination, and a fresh read must still identify the prepared backup.
+pub(crate) fn backed_installation<E, F: FnOnce() -> Result<Option<Object>, E>>(
+    decision: Result<Option<bool>, E>, before: Option<&Object>, backup: Option<&Object>, read: F,
+) -> (out: Result<Option<bool>, E>)
+    requires read.requires(()),
+    ensures match decision {
+        Ok(Some(true)) => match (before, backup) {
+            (Some(old), Some(copy)) => if old.bytes.is_some() &&
+                old.mode == copy.mode && (copy.bytes matches Some(hash) && hash@ == old.bytes.unwrap()@) {
+                exists|current: Result<Option<Object>, E>| #[trigger] read.ensures((), current)
+                    && out == match current {
+                        Err(e) => Err(e),
+                        Ok(actual) => if object_matches(observed(&actual), Some(copy)) {
+                            Ok(Some(true))
+                        } else { Ok(None) },
+                    }
+            } else { out == Ok(None) },
+            _ => out == Ok(None),
+        },
+        _ => out == decision,
+    },
+{
+    let Ok(Some(true)) = decision else { return decision; };
+    let (Some(old), Some(copy)) = (before, backup) else { return Ok(None); };
+    if old.bytes.is_none() || old.mode != copy.mode
+        || !same_digest(old.bytes.as_ref(), copy.bytes.as_ref()) {
+        return Ok(None);
+    }
+    let current = read();
+    assert(read.ensures((), current));
+    if check_object(current, Some(copy))? { Ok(Some(true)) } else { Ok(None) }
+}
+
 pub(crate) fn created_parent(current: Option<&String>, expected: &String) -> (safe: bool)
     ensures safe == match current {
         None => true,
@@ -1027,7 +1061,7 @@ fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1da7626d1be1f7c505355f532675346a580e424a13ddbb50c0f17e6c7ce5293b Apply install_plan and installation through filesystem reads, exclusive or replacing renames, and synchronization.
+// verus-boundary 5b576db0b82678bbeabb47fdf4d18a1f978a8d66c9a4363f4052174a892c719a Observe the destination, staged object and recovery copy for backed_installation, then rename and synchronize.
 fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<(), String> {
     install_plan(
         &plan.directories,
@@ -1039,10 +1073,15 @@ fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<
             let path = target(root, &entry.target)?;
             check_parents(root, plan, &path)?;
             let staged = directory.join(format!("{prefix}-{i}"));
-            let Some(replace) =
-                installation(observe(&path), entry.before.as_ref(), &entry.next, || {
-                    observe(&staged)
-                })?
+            let decision = installation(observe(&path), entry.before.as_ref(), &entry.next, || {
+                observe(&staged)
+            });
+            let Some(replace) = backed_installation(
+                decision,
+                entry.before.as_ref(),
+                entry.backup.as_ref(),
+                || observe(&directory.join(format!("original-{i}"))),
+            )?
             else {
                 return Err(super::error(
                     &path,

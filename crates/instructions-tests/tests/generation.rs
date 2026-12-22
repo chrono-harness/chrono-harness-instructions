@@ -947,7 +947,12 @@ fn installation_rejects_changed_objects_before_overwriting_the_destination() {
                     fs::write(&target, b"original").unwrap();
                 }
                 ("new bytes", "prepared") => fs::write(&target, b"external").unwrap(),
-                ("staged bytes", "prepared") => {
+                (
+                    "staged bytes" | "missing backup" | "changed backup" | "replaced backup"
+                    | "mode backup",
+                    "prepared",
+                ) => {
+                    use std::os::unix::fs::PermissionsExt;
                     let stage = fs::read_dir(root)
                         .unwrap()
                         .map(|e| e.unwrap().path())
@@ -958,7 +963,27 @@ fn installation_rejects_changed_objects_before_overwriting_the_destination() {
                                 .starts_with(".chrono-instructions-")
                         })
                         .unwrap();
-                    fs::write(stage.join("next-3"), b"unexpected").unwrap();
+                    let backup = stage.join("original-3");
+                    match *kind {
+                        "staged bytes" => fs::write(stage.join("next-3"), b"unexpected").unwrap(),
+                        "missing backup" => fs::remove_file(backup).unwrap(),
+                        "changed backup" => fs::write(backup, b"switched").unwrap(),
+                        "mode backup" => {
+                            let mode = fs::metadata(&backup).unwrap().permissions().mode() ^ 0o100;
+                            fs::set_permissions(backup, fs::Permissions::from_mode(mode & 0o777))
+                                .unwrap();
+                        }
+                        _ => {
+                            let permissions = fs::metadata(&backup).unwrap().permissions();
+                            fs::rename(&backup, stage.join("moved")).unwrap();
+                            fs::write(&backup, b"original").unwrap();
+                            fs::set_permissions(backup, permissions).unwrap();
+                        }
+                    }
+                    if kind.ends_with("backup") {
+                        // Force a later failure if the original was already overwritten.
+                        fs::remove_file(stage.join("next-4")).unwrap();
+                    }
                 }
                 ("created parent", "published-dir-1") | ("existing parent", "prepared") => {
                     let parent = root.join(".chrono-harness/instructions");
@@ -975,12 +1000,17 @@ fn installation_rejects_changed_objects_before_overwriting_the_destination() {
         "new inode",
         "new bytes",
         "staged bytes",
+        "missing backup",
+        "changed backup",
+        "replaced backup",
+        "mode backup",
         "created parent",
         "existing parent",
     ] {
         let host = Host::new();
         let root = host.root.canonicalize().unwrap();
         host.write("CLAUDE.md", b"original");
+        let original = fs::metadata(root.join("CLAUDE.md")).unwrap();
         if kind == "existing parent" {
             fs::create_dir_all(root.join(".chrono-harness/instructions")).unwrap();
         }
@@ -1009,7 +1039,19 @@ fn installation_rejects_changed_objects_before_overwriting_the_destination() {
                 b"untouched"
             );
             assert!(!root.join(METHOD).exists());
-        } else if kind == "staged bytes" {
+        } else if kind == "staged bytes" || kind.ends_with("backup") {
+            use std::os::unix::fs::MetadataExt;
+            let current = fs::metadata(root.join("CLAUDE.md")).unwrap();
+            assert_eq!(
+                (current.dev(), current.ino()),
+                (original.dev(), original.ino()),
+                "{kind}"
+            );
+            assert!(!root.join(".chrono-harness").exists(), "{kind}");
+            assert!(
+                error.starts_with(&format!("{}:", root.join("CLAUDE.md").display())),
+                "{error}"
+            );
             assert!(error.ends_with("unrestored=[]"), "{error}");
         } else {
             let (_, stage) = error
