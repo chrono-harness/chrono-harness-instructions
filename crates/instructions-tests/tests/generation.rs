@@ -834,6 +834,24 @@ fn late_publication_failure_rolls_back_new_material_and_existing_output_bytes() 
 }
 
 #[test]
+fn registered_input_requires_one_link_even_if_contents_are_unchanged() {
+    let host = Host::new();
+    host.init().unwrap();
+    let original = host.snapshot();
+    let second = host.temp.path().join("second");
+    fs::hard_link(host.root.join(METHOD), &second).unwrap();
+    let error = generate(&host.root).unwrap_err();
+    assert!(
+        error.contains("hard-linked retained files/outputs are unsupported"),
+        "{error}"
+    );
+    assert_eq!(host.snapshot(), original);
+    fs::remove_file(second).unwrap();
+    generate(&host.root).unwrap();
+    assert_eq!(host.snapshot(), original);
+}
+
+#[test]
 fn input_drift_before_commit_rolls_back_without_touching_the_external_edit() {
     thread_local! {
         static EDIT: std::cell::RefCell<Option<(PathBuf, &'static str)>> = const { std::cell::RefCell::new(None) };

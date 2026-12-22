@@ -303,50 +303,23 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d098fe3d8b0c46ec5b2ef774304c50f28791c951332d6a224edd3e85bd49aeb0 Read a regular file and retain its identity, contents and OS permissions.
+// verus-boundary 5405b4b0bf42cdb2b832a966a410d0b35058630160ac5ac73a1f5a2b3c0c2b40 Supply filesystem metadata, identity and bytes to regular_input and stable_read.
 fn regular(path: &Path) -> Result<Option<Snapshot>, String> {
     let Some(meta) = metadata(path)? else {
         return Ok(None);
     };
-    if !meta.file_type().is_file() {
-        return Err(error(
-            path,
-            "expected a regular file (aliases are not supported here)",
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.nlink() != 1 {
-            return Err(error(
-                path,
-                "hard-linked retained files/outputs are unsupported",
-            ));
-        }
-    }
+    use std::os::unix::fs::MetadataExt;
+    transaction::regular_input(meta.is_file(), meta.nlink()).map_err(|e| error(path, e))?;
     let identity = transaction::identity(path)?;
     let bytes = fs::read(path).map_err(|e| error(path, e))?;
     let after = fs::symlink_metadata(path).map_err(|e| error(path, e))?;
-    use std::os::unix::fs::MetadataExt;
-    if transaction::identity(path)? != identity
-        || (
-            meta.len(),
-            meta.mode(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            meta.ctime(),
-            meta.ctime_nsec(),
-            meta.nlink(),
-        ) != (
-            after.len(),
-            after.mode(),
-            after.mtime(),
-            after.mtime_nsec(),
-            after.ctime(),
-            after.ctime_nsec(),
-            after.nlink(),
-        )
-    {
+    if !transaction::stable_read(
+        &identity,
+        &transaction::identity(path)?,
+        transaction::stamp(&meta),
+        false,
+        || Ok::<_, String>(transaction::stamp(&after)),
+    )? {
         return Err(error(
             path,
             "regular file identity/content changed during read",

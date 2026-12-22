@@ -24,6 +24,38 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn only_directories_can_skip_the_second_stamp(initial: policy::transaction::Stamp,
+    changed: policy::transaction::Stamp, error: u8, id: &str, other: &str)
+    requires initial != changed, vstd::utf8::encode_utf8(id@) != vstd::utf8::encode_utf8(other@),
+{
+    use policy::transaction::{stable_read, Stamp};
+    let directory = stable_read(id, id, initial, true, || Err(error));
+    let lost = stable_read(id, other, initial, true, || Err(error));
+    let file = stable_read(id, id, initial, false,
+        || -> (r: Result<Stamp, u8>) ensures r == Ok::<Stamp, u8>(initial), { Ok(initial) });
+    let drift = stable_read(id, id, initial, false,
+        || -> (r: Result<Stamp, u8>) ensures r == Ok::<Stamp, u8>(changed), { Ok(changed) });
+    let unreadable = stable_read(id, id, initial, false,
+        || -> (r: Result<Stamp, u8>) ensures r == Err::<Stamp, u8>(error), { Err(error) });
+    let replaced = stable_read(id, other, initial, false, || Err(error));
+    assert(directory == Ok::<bool, u8>(true) && lost == Ok::<bool, u8>(false));
+    assert(file == Ok::<bool, u8>(true) && drift == Ok::<bool, u8>(false));
+    assert(unreadable == Err::<bool, u8>(error) && replaced == Ok::<bool, u8>(false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_files_exclude_aliases_and_special_mode_bits() {
+    use policy::transaction::*;
+    let ordinary = regular_input(true, 1);
+    let linked = regular_input(true, 2);
+    let alias = regular_input(false, 1);
+    let permissions = retained_mode(0o107641);
+    assert(ordinary.is_ok() && linked.is_err() && alias.is_err());
+    assert((0o107641u32 & 0o777u32) == 0o641u32) by (bit_vector);
+    assert(permissions == 0o641);
+}
+
+#[cfg(verus_keep_ghost)]
 fn staged_limits_and_repair_outcomes() {
     use policy::transaction::*;
     let exact = reserve(10, 4, 6);
