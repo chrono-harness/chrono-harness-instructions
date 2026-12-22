@@ -42,6 +42,18 @@ fn staged_limits_and_repair_outcomes() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn interrupted_file_recovery_keeps_the_publication_and_the_backup(path: u32, error: u8) {
+    use policy::transaction::*;
+    let empty = Settlement { published: Vec::new(), unrestored: Vec::new(), recovery: Vec::new() };
+    let file = record(empty, true, true, path, Some((path, Some(1u8), error)));
+    let parent = record(file, false, true, 0, None);
+    let missing = record(parent, true, false, 0, None);
+    assert(missing.published@ == seq![path]);
+    assert(missing.unrestored@ == seq![path]);
+    assert(missing.recovery@ == seq![1u8, error]);
+}
+
+#[cfg(verus_keep_ghost)]
 fn recovery_keeps_observation_failures_and_both_original_errors(first: u8, later: u8) {
     use policy::transaction::*;
     let missing = decide_repair(false, true, false, true, Ok::<bool, u8>(false), false);
