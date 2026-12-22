@@ -30,7 +30,7 @@ use std::process::ExitCode;
 mod log;
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8e54de9d7c318c578360be1f4f7dc2870528986c2fea0f4721a6b87641558af5 Read OS arguments and deliver command and logging diagnostics through stream_result.
+// verus-boundary 4239f827bf7e78b44241b91f829bd6acd0cdebfb093268c8b604a3f7120ef7bb Supply OS arguments, locked stream writes and logging diagnostics to write_streams and stream_result.
 fn main() -> ExitCode {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     let (result, session) = match log::run(&args) {
@@ -41,14 +41,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let streams_written = io::stdout()
-        .lock()
-        .write_all(result.stdout.as_bytes())
-        .is_ok()
-        && io::stderr()
-            .lock()
-            .write_all(result.stderr.as_bytes())
-            .is_ok();
+    let streams_written = log::write_streams(
+        result.stdout.as_bytes(),
+        result.stderr.as_bytes(),
+        |bytes| io::stdout().lock().write_all(bytes).is_ok(),
+        |bytes| io::stderr().lock().write_all(bytes).is_ok(),
+    );
     let (exit, diagnostic) = stream_result(streams_written, session, result.exit_code);
     if let Some(error) = diagnostic {
         log::diagnostic("E_LOG_WRITE", &error.to_string(), Some(result.exit_code));

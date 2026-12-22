@@ -1361,6 +1361,101 @@ fn cli_runtime_uses_the_selected_host_and_public_diagnostics_command() {
 }
 
 #[test]
+fn ready_requires_a_whole_acknowledgement_within_the_read_limit() {
+    let ack = b"{\"ready\":true}\n";
+    let mut line = vec![b' '; 256 - ack.len()];
+    line.extend_from_slice(ack);
+    assert!(command_log::ready(&line[..]).is_ok());
+    line.insert(0, b' ');
+    assert!(command_log::ready(&line[..]).is_err());
+    for row in [
+        &b"{\"ready\":false}\n"[..],
+        b"{\"ready\":true,\"extra\":0}\n",
+        b"{not JSON}\n",
+        b"{\"ready\":true}",
+        b"",
+    ] {
+        assert!(command_log::ready(row).is_err(), "{row:?}");
+    }
+}
+
+#[test]
+fn diagnostic_and_terminal_records_stop_at_the_first_failed_byte() {
+    use std::io::{self, Write};
+    struct Limited {
+        bytes: Vec<u8>,
+        limit: usize,
+        failed: bool,
+    }
+    impl Write for Limited {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(!self.failed, "wrote again after a failed record");
+            let n = bytes.len().min(self.limit - self.bytes.len());
+            if n == 0 && !bytes.is_empty() {
+                self.failed = true;
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.bytes.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    for (message, expected) in [
+        ("", "{\"exit_code\":255}\n"),
+        (" \n", "{\"diagnostic\":\"\"}\n{\"exit_code\":255}\n"),
+        (
+            "异常\nline\t",
+            "{\"diagnostic\":\"异常\\nline\"}\n{\"exit_code\":255}\n",
+        ),
+    ] {
+        for limit in 0..=expected.len() {
+            let mut pipe = Limited {
+                bytes: Vec::new(),
+                limit,
+                failed: false,
+            };
+            let result = command_log::complete(&mut pipe, message, 255);
+            assert_eq!(pipe.bytes, expected.as_bytes()[..limit]);
+            assert_eq!(pipe.failed, limit < expected.len());
+            if pipe.failed {
+                assert!(result.is_err());
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn output_failure_stops_before_stderr_and_preserves_each_stream() {
+    use std::cell::RefCell;
+    for (out_ok, err_ok, expected) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let written = RefCell::new(Vec::new());
+        let ok = command_log::write_streams(
+            b"stdout",
+            b"stderr",
+            |bytes| {
+                written.borrow_mut().extend_from_slice(bytes);
+                out_ok
+            },
+            |bytes| {
+                written.borrow_mut().extend_from_slice(bytes);
+                err_ok
+            },
+        );
+        assert_eq!(ok, expected);
+        let bytes: &[u8] = if out_ok { b"stdoutstderr" } else { b"stdout" };
+        assert_eq!(written.into_inner(), bytes);
+    }
+}
+
+#[test]
 fn public_log_session_preserves_command_streams_and_joins_every_started_process() {
     use std::cell::Cell;
     use std::io;
