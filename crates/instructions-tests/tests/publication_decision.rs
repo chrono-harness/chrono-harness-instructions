@@ -42,6 +42,38 @@ fn staged_limits_and_repair_outcomes() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn installation_distinguishes_drift_from_unreadable_staging(expected: &policy::transaction::Object,
+    changed: policy::transaction::Object, first: u8, later: u8)
+    requires changed.mode != expected.mode,
+{
+    use policy::transaction::*;
+    let bad = installation(Ok(Some(changed)), Some(expected), expected, || Err(later));
+    let lost = installation(Err(first), None, expected, || Err(later));
+    let unreadable = installation(Ok(None), None, expected,
+        || -> (r: Result<Option<Object>, u8>) ensures r == Err::<Option<Object>, u8>(later), { Err(later) });
+    let missing = installation(Ok(None), None, expected,
+        || -> (r: Result<Option<Object>, u8>) ensures r == Ok::<Option<Object>, u8>(None), { Ok(None) });
+    let wrong_type = original_parent(false, expected, || Err(later));
+    assert(bad == Ok::<Option<bool>, u8>(None));
+    assert(lost == Err::<Option<bool>, u8>(first));
+    assert(unreadable == Err::<Option<bool>, u8>(later));
+    assert(missing == Ok::<Option<bool>, u8>(None));
+    assert(wrong_type == Ok::<bool, u8>(false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn binding_errors_before_and_after_publication_are_distinct(first: u8, last: u8) {
+    use policy::transaction::install_plan;
+    let none: [u8; 0] = [];
+    let visit = |_file: bool, _index: usize, _value: &u8| -> Result<(), u8> { Ok(()) };
+    let before = install_plan(&none, &none, Err(first), || Err(last), visit);
+    let after = install_plan(&none, &none, Ok(()),
+        || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(last), { Err(last) }, visit);
+    assert(before == Err::<(), u8>(first));
+    assert(after == Err::<(), u8>(last));
+}
+
+#[cfg(verus_keep_ghost)]
 fn interrupted_file_recovery_keeps_the_publication_and_the_backup(path: u32, error: u8) {
     use policy::transaction::*;
     let empty = Settlement { published: Vec::new(), unrestored: Vec::new(), recovery: Vec::new() };

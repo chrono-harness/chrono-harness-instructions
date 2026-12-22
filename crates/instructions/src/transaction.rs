@@ -10,6 +10,8 @@ use super::{Repair, repair};
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::utf8::encode_utf8;
 
 verus! {
 pub(crate) enum ReadObject { File, Link, Directory, Reject }
@@ -52,6 +54,172 @@ pub(crate) fn install_mode(original: bool, unchanged: bool, staged: bool) -> (re
     ensures replace == if unchanged && staged { Some(original) } else { None },
 {
     if !unchanged || !staged { None } else { Some(original) }
+}
+
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug, Eq))]
+pub(crate) struct Object {
+    pub identity: String,
+    pub bytes: Option<[u8; 32]>,
+    pub mode: u32,
+}
+
+pub(crate) open spec fn object_matches(a: Option<&Object>, b: Option<&Object>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => encode_utf8(x.identity@) == encode_utf8(y.identity@)
+            && x.mode == y.mode && match (x.bytes, y.bytes) {
+                (Some(left), Some(right)) => left@ == right@,
+                (None, None) => true,
+                _ => false,
+            },
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub(crate) open spec fn observed(o: &Option<Object>) -> Option<&Object> {
+    match o { Some(x) => Some(x), None => None }
+}
+
+pub(crate) fn matches_object(current: Option<&Object>, expected: Option<&Object>) -> (same: bool)
+    ensures same == object_matches(current, expected),
+{
+    match (current, expected) {
+        (Some(a), Some(b)) => same_observation(
+            (a.identity.as_str().as_bytes(), a.mode, a.bytes.as_ref()),
+            (b.identity.as_str().as_bytes(), b.mode, b.bytes.as_ref()),
+        ),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Check the destination before asking for a staged object. Preserve read
+/// errors and never select replacement for a previously absent destination.
+pub(crate) fn installation<E, F: FnOnce() -> Result<Option<Object>, E>>(
+    current: Result<Option<Object>, E>, before: Option<&Object>, next: &Object, staged: F,
+) -> (out: Result<Option<bool>, E>)
+    requires staged.requires(()),
+    ensures match current {
+        Err(e) => out == Err::<Option<bool>, E>(e),
+        Ok(actual) => if !object_matches(observed(&actual), before) { out == Ok(None) }
+        else { exists|read: Result<Option<Object>, E>| #[trigger] staged.ensures((), read) &&
+            out == match read {
+                Err(e) => Err(e),
+                Ok(found) => if object_matches(observed(&found), Some(next)) {
+                    Ok(Some(before.is_some()))
+                } else { Ok(None) },
+            } },
+    },
+{
+    let actual = current?;
+    let unchanged = matches_object(actual.as_ref(), before);
+    if !unchanged { return Ok(None); }
+    let read = staged();
+    assert(staged.ensures((), read));
+    let found = read?;
+    Ok(install_mode(before.is_some(), unchanged, matches_object(found.as_ref(), Some(next))))
+}
+
+pub(crate) fn created_parent(current: Option<&String>, expected: &String) -> (safe: bool)
+    ensures safe == match current {
+        None => true,
+        Some(id) => encode_utf8(id@) == encode_utf8(expected@),
+    },
+{
+    match current {
+        None => true,
+        Some(id) => verified_bytes::equal(id.as_str().as_bytes(), expected.as_str().as_bytes()),
+    }
+}
+
+pub(crate) fn original_parent<E, F: FnOnce() -> Result<Option<Object>, E>>(
+    directory: bool, expected: &Object, read: F,
+) -> (out: Result<bool, E>)
+    requires read.requires(()),
+    ensures if !directory { out == Ok(false) } else {
+        exists|value: Result<Option<Object>, E>| #[trigger] read.ensures((), value) &&
+            out == match value {
+                Err(e) => Err(e),
+                Ok(actual) => Ok(object_matches(observed(&actual), Some(expected))),
+            }
+    },
+{
+    if !directory { return Ok(false); }
+    let value = read();
+    assert(read.ensures((), value));
+    Ok(matches_object(value?.as_ref(), Some(expected)))
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn installed_prefix<T, E, F: Fn(bool, usize, &T) -> Result<(), E>>(
+    rows: &[T], file: bool, visit: &F, count: int,
+) -> bool {
+    0 <= count <= rows.len() && forall|i: int| 0 <= i < count ==>
+        #[trigger] visit.ensures((file, i as usize, &rows@[i]), Ok::<(), E>(()))
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn installed_group<T, E, F: Fn(bool, usize, &T) -> Result<(), E>>(
+    rows: &[T], file: bool, visit: &F, result: Result<(), E>,
+) -> bool {
+    match result {
+        Ok(()) => installed_prefix(rows, file, visit, rows.len() as int),
+        Err(e) => exists|i: int| 0 <= i < rows.len()
+            && #[trigger] installed_prefix(rows, file, visit, i)
+            && visit.ensures((file, i as usize, &rows@[i]), Err::<(), E>(e)),
+    }
+}
+
+fn install_group<T, E, F: Fn(bool, usize, &T) -> Result<(), E>>(
+    rows: &[T], file: bool, visit: &F,
+) -> (out: Result<(), E>)
+    requires forall|f: bool, i: usize, row: &T| visit.requires((f, i, row)),
+    ensures installed_group(rows, file, visit, out),
+{
+    let mut n = 0usize;
+    while n < rows.len()
+        invariant installed_prefix(rows, file, visit, n as int),
+            forall|f: bool, i: usize, row: &T| visit.requires((f, i, row)),
+        decreases rows.len() - n,
+    {
+        let result = visit(file, n, &rows[n]);
+        assert(visit.ensures((file, n, &rows@[n as int]), result));
+        match result {
+            Err(error) => {
+                assert(installed_prefix(rows, file, visit, n as int));
+                return Err(error);
+            }
+            Ok(_unit) => { assert(_unit == ()); assert(result == Ok::<(), E>(_unit)); }
+        }
+        assert(visit.ensures((file, n, &rows@[n as int]), Ok::<(), E>(())));
+        assert forall|i: int| 0 <= i < n+1 implies
+            #[trigger] visit.ensures((file, i as usize, &rows@[i]), Ok::<(), E>(())) by {
+            if i < n { assert(visit.ensures((file, i as usize, &rows@[i]), Ok::<(), E>(()))); }
+            else { assert(i == n); }
+        }
+        n += 1;
+    }
+    Ok(())
+}
+
+/// Bindings bracket installation. A directory error stops file publication,
+/// and a file error must not be overwritten by a final binding check.
+pub(crate) fn install_plan<T, E, C: FnOnce() -> Result<(), E>, F: Fn(bool, usize, &T) -> Result<(), E>>(
+    directories: &[T], files: &[T], initial: Result<(), E>, check_final: C, visit: F,
+) -> (out: Result<(), E>)
+    requires check_final.requires(()), forall|f: bool, i: usize, row: &T| visit.requires((f, i, row)),
+    ensures match initial {
+        Err(e) => out == Err::<(), E>(e),
+        Ok(()) => (out.is_err() && installed_group(directories, false, &visit, out)) ||
+            (installed_group(directories, false, &visit, Ok::<(), E>(())) &&
+                ((out.is_err() && installed_group(files, true, &visit, out)) ||
+                (installed_group(files, true, &visit, Ok::<(), E>(())) && check_final.ensures((), out)))),
+    },
+{
+    initial?;
+    install_group(directories, false, &visit)?;
+    install_group(files, true, &visit)?;
+    check_final()
 }
 
 pub(crate) enum Undo { RetainParent, RenameBackup, RemoveFile, RemoveDirectory }
@@ -494,21 +662,10 @@ struct Entry {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug, Eq)]
-struct Object {
-    identity: String,
-    bytes: Option<[u8; 32]>,
-    mode: u32,
-}
-
-#[cfg(not(verus_keep_ghost))]
 impl PartialEq for Object {
-    // verus-boundary fb5303a36c5926601aba04501624e4bb151e2d1c9c9105d194620e85b3098f33 Delegate native object equality to same_observation.
+    // verus-boundary 4cecb0512bbb952dd662b67809c5b9979235c1f5e38c1677d833e43978239eab Delegate native object equality to matches_object.
     fn eq(&self, other: &Self) -> bool {
-        same_observation(
-            (self.identity.as_bytes(), self.mode, self.bytes.as_ref()),
-            (other.identity.as_bytes(), other.mode, other.bytes.as_ref()),
-        )
+        matches_object(Some(self), Some(other))
     }
 }
 
@@ -721,7 +878,7 @@ fn build_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 94333dfedba6942b26b5a8bc2154f5afb80147ccadbfa13dbcb079dc19beeca6 Reopen the host and ancestor paths and compare observed filesystem identities.
+// verus-boundary 06cb69fc36ef5d37b63f38590edcbae2792dc46cb209800cc6419c8927b03592 Reopen ancestors and supply filesystem facts to created_parent and original_parent.
 fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
     if identity(root)? != plan.host {
         return Err("publication host identity changed; preserve state".into());
@@ -731,18 +888,16 @@ fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
         let observed = super::metadata(parent)?;
         let current = observed.as_ref().map(|_| identity(parent)).transpose()?;
         if let Some(expected) = plan.parents.get(&name) {
-            if !observed.is_some_and(|m| m.is_dir()) || observe(parent)?.as_ref() != Some(expected)
-            {
+            if !original_parent(observed.is_some_and(|m| m.is_dir()), expected, || {
+                observe(parent)
+            })? {
                 return Err(super::error(
                     parent,
                     "original publication parent changed; preserve pending state",
                 ));
             }
         } else if let Some(created) = plan.directories.iter().find(|e| e.target == name) {
-            if current
-                .as_ref()
-                .is_some_and(|id| *id != created.next.identity)
-            {
+            if !created_parent(current.as_ref(), &created.next.identity) {
                 return Err(super::error(
                     parent,
                     "created publication parent changed; preserve pending state",
@@ -803,24 +958,29 @@ fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 84edc44383151a1d1963d5f49092356ed69b69107c4ef17ed7c8e8bb494b6143 Apply the install_mode decision through exclusive or replacing filesystem operations.
+// verus-boundary 1da7626d1be1f7c505355f532675346a580e424a13ddbb50c0f17e6c7ce5293b Apply install_plan and installation through filesystem reads, exclusive or replacing renames, and synchronization.
 fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<(), String> {
-    check_bindings(root, &plan.bindings)?;
-    for (entries, prefix) in [(&plan.directories, "dir"), (&plan.files, "next")] {
-        for (i, entry) in entries.iter().enumerate() {
+    install_plan(
+        &plan.directories,
+        &plan.files,
+        check_bindings(root, &plan.bindings),
+        || check_bindings(root, &plan.bindings),
+        |file, i, entry| {
+            let prefix = if file { "next" } else { "dir" };
             let path = target(root, &entry.target)?;
             check_parents(root, plan, &path)?;
             let staged = directory.join(format!("{prefix}-{i}"));
-            let unchanged = observe(&path)? == entry.before;
-            let staged_matches = unchanged && observe(&staged)?.as_ref() == Some(&entry.next);
-            let Some(replace) = install_mode(entry.before.is_some(), unchanged, staged_matches)
+            let Some(replace) =
+                installation(observe(&path), entry.before.as_ref(), &entry.next, || {
+                    observe(&staged)
+                })?
             else {
                 return Err(super::error(
                     &path,
                     "staging/destination drift; preserve pending state",
                 ));
             };
-            if prefix == "next" && fault.after == Some(i) {
+            if file && fault.after == Some(i) {
                 return Err(super::error(&path, "injected publication failure"));
             }
             if replace {
@@ -830,14 +990,14 @@ fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<
             }
             sync(path.parent().unwrap())?;
             sync(directory)?;
-            if prefix == "next" {
+            if file {
                 fault.at(&format!("published-{i}"))?;
             } else {
                 fault.at(&format!("published-dir-{i}"))?;
             }
-        }
-    }
-    check_bindings(root, &plan.bindings)
+            Ok(())
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
