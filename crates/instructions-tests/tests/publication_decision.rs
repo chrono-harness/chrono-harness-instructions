@@ -94,6 +94,43 @@ fn installation_distinguishes_drift_from_unreadable_staging(expected: &policy::t
 }
 
 #[cfg(verus_keep_ghost)]
+fn replacement_requires_the_original_recovery_copy(old: &policy::transaction::Object,
+    saved: &policy::transaction::Object, changed: policy::transaction::Object, error: u8)
+    requires old.bytes.is_some(), saved.bytes == old.bytes, saved.mode == old.mode,
+        changed.mode != saved.mode,
+{
+    use policy::transaction::*;
+    let replace = Ok::<Option<bool>, u8>(Some(true));
+    let create = backed_installation(Ok(Some(false)), None, None, || Err(error));
+    let unprepared = backed_installation(replace, Some(old), None, || Err(error));
+    let mismatched = backed_installation(replace, Some(old), Some(&changed), || Err(error));
+    let missing = backed_installation(replace, Some(old), Some(saved),
+        || -> (r: Result<Option<Object>, u8>) ensures r == Ok::<Option<Object>, u8>(None), { Ok(None) });
+    let unreadable = backed_installation(replace, Some(old), Some(saved),
+        || -> (r: Result<Option<Object>, u8>) ensures r == Err::<Option<Object>, u8>(error), { Err(error) });
+    let drift = backed_installation(replace, Some(old), Some(saved),
+        || -> (r: Result<Option<Object>, u8>) ensures r == Ok::<Option<Object>, u8>(Some(changed)), { Ok(Some(changed)) });
+    assert(create == Ok::<Option<bool>, u8>(Some(false)));
+    assert(unprepared == Ok::<Option<bool>, u8>(None) && mismatched == unprepared);
+    assert(missing == unprepared && drift == unprepared);
+    assert(unreadable == Err::<Option<bool>, u8>(error));
+}
+
+#[cfg(verus_keep_ghost)]
+fn matching_copy_allows_only_a_planned_replacement(old: &policy::transaction::Object,
+    saved: &policy::transaction::Object, actual: policy::transaction::Object, error: u8)
+    requires old.bytes.is_some(), saved.bytes == old.bytes, saved.mode == old.mode, actual == *saved,
+{
+    use policy::transaction::*;
+    let first = backed_installation(Err(error), None, None, || Ok(None));
+    let skipped = backed_installation(Ok(None), None, None, || Err(error));
+    let ready = backed_installation(Ok(Some(true)), Some(old), Some(saved),
+        || -> (r: Result<Option<Object>, u8>) ensures r == Ok::<Option<Object>, u8>(Some(actual)), { Ok(Some(actual)) });
+    assert(first == Err::<Option<bool>, u8>(error) && skipped == Ok::<Option<bool>, u8>(None));
+    assert(ready == Ok::<Option<bool>, u8>(Some(true)));
+}
+
+#[cfg(verus_keep_ghost)]
 fn binding_errors_before_and_after_publication_are_distinct(first: u8, last: u8) {
     use policy::transaction::install_plan;
     let none: [u8; 0] = [];
