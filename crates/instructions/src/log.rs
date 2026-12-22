@@ -5,9 +5,51 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
-pub(crate) fn ready_frame(newline: bool, ack: bool) -> (ok: bool)
-    ensures ok == (newline && ack),
-{ newline && ack }
+/// Only a whole line can acknowledge startup. Keep the decoder's own error.
+pub(crate) fn ready_frame<'a, E, D: FnOnce(&'a [u8]) -> Result<bool, E>>(
+    line: &'a [u8], decode: D,
+) -> (out: Result<bool, E>)
+    requires line.len() > 0 && line@[line.len() - 1] == 10u8 ==> decode.requires((line,)),
+    ensures if line.len() == 0 || line@[line.len() - 1] != 10u8 {
+        out == Ok(false)
+    } else { decode.ensures((line,), out) },
+{
+    if line.len() == 0 || line[line.len() - 1] != b'\n' { return Ok(false); }
+    decode(line)
+}
+
+/// Transfer the writer to the exit frame only after a successful diagnostic.
+pub(crate) fn send_frames<'a, W, E, D: FnOnce(W, &'a str) -> Result<W, E>,
+    F: FnOnce(W, u8) -> Result<(), E>>(
+    input: W, message: &'a str, exit: u8, diagnostic: D, finish: F,
+) -> (out: Result<(), E>)
+    requires
+        message@.len() > 0 ==> diagnostic.requires((input, message)),
+        message@.len() == 0 ==> finish.requires((input, exit)),
+        forall|w: W| message@.len() > 0 && diagnostic.ensures((input, message), Ok(w))
+            ==> finish.requires((w, exit)),
+    ensures if message@.len() == 0 {
+        finish.ensures((input, exit), out)
+    } else {
+        (exists|e: E| diagnostic.ensures((input, message), Err(e)) && out == Err(e))
+        || (exists|w: W| diagnostic.ensures((input, message), Ok(w))
+            && finish.ensures((w, exit), out))
+    },
+{
+    let writer = if message.is_empty() { input } else { diagnostic(input, message)? };
+    finish(writer, exit)
+}
+
+/// Preserve stdout-first delivery and stop at the first failed stream.
+pub(crate) fn write_streams<'a, 'b, O: FnOnce(&'a [u8]) -> bool, E: FnOnce(&'b [u8]) -> bool>(
+    stdout: &'a [u8], stderr: &'b [u8], output: O, error: E,
+) -> (ok: bool)
+    requires output.requires((stdout,)), output.ensures((stdout,), true) ==> error.requires((stderr,)),
+    ensures (output.ensures((stdout,), false) && !ok)
+        || (output.ensures((stdout,), true) && error.ensures((stderr,), ok)),
+{
+    output(stdout) && error(stderr)
+}
 
 pub(crate) fn reported(status: Option<i32>) -> (handled: bool)
     ensures handled == (status == Some(2i32)),
@@ -110,30 +152,39 @@ mod native {
             .map_or(Path::new("."), |pair| Path::new(&pair[1]))
     }
 
-    // verus-boundary c3f53cacbe5b478c5d69c111ed471c9c93312b8eb5cf85c4cdbad37e1707fdf3 Read a bounded line, decode Serde JSON and pass both observations to ready_frame.
+    // verus-boundary 5865ff65efdafc312a0048af742e5d77dabceae9d9381f22eb605ba902bcbabb Supply a bounded read and the Serde acknowledgement decoder to ready_frame.
     pub(crate) fn ready(reader: impl Read) -> io::Result<()> {
         let mut line = Vec::new();
         BufReader::new(reader)
             .take(256)
             .read_until(b'\n', &mut line)?;
-        let newline = line.ends_with(b"\n");
-        let ack = newline
-            && serde_json::from_slice::<serde_json::Value>(&line)? == json!({"ready": true});
-        if super::ready_frame(newline, ack) {
+        if super::ready_frame(&line, |bytes| {
+            Ok::<_, io::Error>(
+                serde_json::from_slice::<serde_json::Value>(bytes)? == json!({"ready": true}),
+            )
+        })? {
             Ok(())
         } else {
             Err(io::Error::other("chrono-diagnostics did not report ready"))
         }
     }
 
-    // verus-boundary 46ac2fb859065683797a889abaf5bbd45aacd5ced871ccf0f59f1a921642c485 Serialize the optional diagnostic and terminal exit to the child pipe.
-    pub(crate) fn complete(mut input: impl Write, message: &str, exit: u8) -> io::Result<()> {
-        if !message.is_empty() {
-            serde_json::to_writer(&mut input, &json!({"diagnostic": message.trim_end()}))?;
-            input.write_all(b"\n")?;
-        }
-        serde_json::to_writer(&mut input, &json!({"exit_code": exit}))?;
-        input.write_all(b"\n")
+    // verus-boundary cb1637114bab47feef4ed4e6548c6b2bf5015663dafc84275eba5ebbe00320c8 Supply Serde JSON and newline writes to send_frames on the child pipe.
+    pub(crate) fn complete(input: impl Write, message: &str, exit: u8) -> io::Result<()> {
+        super::send_frames(
+            input,
+            message,
+            exit,
+            |mut pipe, text| {
+                serde_json::to_writer(&mut pipe, &json!({"diagnostic": text.trim_end()}))?;
+                pipe.write_all(b"\n")?;
+                Ok(pipe)
+            },
+            |mut pipe, code| {
+                serde_json::to_writer(&mut pipe, &json!({"exit_code": code}))?;
+                pipe.write_all(b"\n")
+            },
+        )
     }
 
     // verus-boundary f32b59de86a933626819a59b8e115f98982f1648345b3aee6acadae1de0dcec8 Inspect host logging metadata and construct the OS process with its configured streams.

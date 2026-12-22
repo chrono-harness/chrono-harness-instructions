@@ -305,6 +305,41 @@ fn written_output_preserves_the_business_exit_or_original_logging_error(business
 }
 
 #[cfg(verus_keep_ghost)]
+fn logging_frames_retain_the_exit_and_the_first_failed_write(code: u8, failure: u64) {
+    use policy::runtime_log::{ready_frame, send_frames, write_streams};
+    proof { reveal_strlit(""); reveal_strlit("log"); }
+    let bad = ready_frame(&[125u8], |_: &[u8]| -> (v: Result<bool, u64>)
+        ensures v == Ok::<bool, u64>(true), { Ok(true) });
+    assert(bad == Ok::<bool, u64>(false));
+    let malformed = ready_frame(&[123u8, 10u8], |_: &[u8]| -> (v: Result<bool, u64>)
+        ensures v == Err::<bool, u64>(failure), { Err(failure) });
+    assert(malformed == Err::<bool, u64>(failure));
+    let silent = send_frames(0u8, "", code,
+        |_: u8, _: &str| -> (v: Result<u8, u64>)
+            ensures v == Err::<u8, u64>(failure), { Err(failure) },
+        |w: u8, n: u8| -> (v: Result<(), u64>)
+            ensures v.is_ok() == (w == 0 && n == code),
+            { if w == 0 && n == code { Ok(()) } else { Err(failure) } });
+    assert(silent.is_ok());
+    let failed = send_frames(0u8, "log", code,
+        |_: u8, _: &str| -> (v: Result<u8, u64>)
+            ensures v == Err::<u8, u64>(failure), { Err(failure) },
+        |_: u8, _: u8| -> (v: Result<(), u64>) ensures v.is_ok(), { Ok(()) });
+    assert(failed == Err::<(), u64>(failure));
+    let terminal = send_frames(0u8, "log", code,
+        |_: u8, _: &str| -> (v: Result<u8, u64>)
+            ensures v == Ok::<u8, u64>(1u8), { Ok(1) },
+        |w: u8, n: u8| -> (v: Result<(), u64>)
+            ensures v == if w == 1 && n == code { Err::<(), u64>(failure) } else { Ok(()) },
+            { if w == 1 && n == code { Err(failure) } else { Ok(()) } });
+    assert(terminal == Err::<(), u64>(failure));
+    let failed_stderr = write_streams(b"o", b"e",
+        |_: &[u8]| -> (v: bool) ensures v, { true },
+        |_: &[u8]| -> (v: bool) ensures !v, { false });
+    assert(!failed_stderr);
+}
+
+#[cfg(verus_keep_ghost)]
 fn failed_logging_keeps_the_first_error_and_reports_only_the_owners_code(
     business: u8, first: u64, second: u64,
 ) {
