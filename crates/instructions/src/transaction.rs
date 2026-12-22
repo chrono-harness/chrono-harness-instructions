@@ -204,21 +204,22 @@ fn install_group<T, E, F: Fn(bool, usize, &T) -> Result<(), E>>(
 
 /// Bindings bracket installation. A directory error stops file publication,
 /// and a file error must not be overwritten by a final binding check.
-pub(crate) fn install_plan<T, E, C: Fn() -> Result<(), E>, F: Fn(bool, usize, &T) -> Result<(), E>>(
-    directories: &[T], files: &[T], check: C, visit: F,
+pub(crate) fn install_plan<T, E, C: FnOnce() -> Result<(), E>, F: Fn(bool, usize, &T) -> Result<(), E>>(
+    directories: &[T], files: &[T], initial: Result<(), E>, check_final: C, visit: F,
 ) -> (out: Result<(), E>)
-    requires check.requires(()), forall|f: bool, i: usize, row: &T| visit.requires((f, i, row)),
-    ensures (out.is_err() && check.ensures((), out)) ||
-        (check.ensures((), Ok::<(), E>(())) &&
-            ((out.is_err() && installed_group(directories, false, &visit, out)) ||
+    requires check_final.requires(()), forall|f: bool, i: usize, row: &T| visit.requires((f, i, row)),
+    ensures match initial {
+        Err(e) => out == Err::<(), E>(e),
+        Ok(()) => (out.is_err() && installed_group(directories, false, &visit, out)) ||
             (installed_group(directories, false, &visit, Ok::<(), E>(())) &&
                 ((out.is_err() && installed_group(files, true, &visit, out)) ||
-                (installed_group(files, true, &visit, Ok::<(), E>(())) && check.ensures((), out)))))),
+                (installed_group(files, true, &visit, Ok::<(), E>(())) && check_final.ensures((), out)))),
+    },
 {
-    check()?;
+    initial?;
     install_group(directories, false, &visit)?;
     install_group(files, true, &visit)?;
-    check()
+    check_final()
 }
 
 pub(crate) enum Undo { RetainParent, RenameBackup, RemoveFile, RemoveDirectory }
@@ -957,11 +958,12 @@ fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c5f26549f1abf32d0ae35f5da6a432d0e0abaca847f2a629cbabcfdc71eb6a62 Apply install_plan and installation through filesystem reads, exclusive or replacing renames, and synchronization.
+// verus-boundary 1da7626d1be1f7c505355f532675346a580e424a13ddbb50c0f17e6c7ce5293b Apply install_plan and installation through filesystem reads, exclusive or replacing renames, and synchronization.
 fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<(), String> {
     install_plan(
         &plan.directories,
         &plan.files,
+        check_bindings(root, &plan.bindings),
         || check_bindings(root, &plan.bindings),
         |file, i, entry| {
             let prefix = if file { "next" } else { "dir" };

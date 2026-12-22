@@ -62,6 +62,18 @@ fn installation_distinguishes_drift_from_unreadable_staging(expected: &policy::t
 }
 
 #[cfg(verus_keep_ghost)]
+fn binding_errors_before_and_after_publication_are_distinct(first: u8, last: u8) {
+    use policy::transaction::install_plan;
+    let none: [u8; 0] = [];
+    let visit = |_file: bool, _index: usize, _value: &u8| -> Result<(), u8> { Ok(()) };
+    let before = install_plan(&none, &none, Err(first), || Err(last), visit);
+    let after = install_plan(&none, &none, Ok(()),
+        || -> (r: Result<(), u8>) ensures r == Err::<(), u8>(last), { Err(last) }, visit);
+    assert(before == Err::<(), u8>(first));
+    assert(after == Err::<(), u8>(last));
+}
+
+#[cfg(verus_keep_ghost)]
 fn interrupted_file_recovery_keeps_the_publication_and_the_backup(path: u32, error: u8) {
     use policy::transaction::*;
     let empty = Settlement { published: Vec::new(), unrestored: Vec::new(), recovery: Vec::new() };
