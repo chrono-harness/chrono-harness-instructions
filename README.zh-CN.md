@@ -20,7 +20,7 @@ chrono-instructions generate --host-root guide-demo
 
 编辑 `.chrono-harness/instructions/catalog.json` 和 `.chrono-harness/instructions/manifest.json` 来选择引用、路径、语言和布局。新根指南默认使用简体中文。`--methodology FILE` 将文件原样保存为单个内容节点，未指定语言时为 `und`。`--host-context FILE` 提供宿主文字。两者都要求可读的 UTF-8 普通文件。已登记时省略选项会保留已有输入，显式冲突会在写入前报错。
 
-使用 `cargo build --locked --manifest-path crates/instructions/Cargo.toml` 构建。运行 `mise run harness-setup` 安装本仓固定的工具，再运行 `mise exec -- ./check.sh` 检查格式、构建、测试和证明。检查读取 Verus 返回的编译依赖，将生产判法和独立预期的完整字节逐项与本次输入核对。
+使用 `cargo build --locked --manifest-path crates/instructions/Cargo.toml` 构建。运行 `mise run harness-setup` 为所选 Chrono 工具安装最新正式版并刷新指南。提交本次改动后，运行 `mise exec -- ./check.sh` 检查格式、构建、测试和证明。本地检查使用本次选中的[登记命令](.chrono-harness/ci/component.json)，读取 Verus 返回的编译依赖，将生产判法和独立预期的完整字节逐项与本次输入核对。
 
 `init --host-root DIR` 在宿主内登记输入并创建指南；`generate --host-root DIR` 根据已登记的输入更新指南。运行期间独占该宿主，失败时仅回滚仍与本次发布匹配的对象。成功或完整回滚后自动删除临时目录。回滚遇到独立改动时，错误中给出精确路径和仍保存原件的工作树临时目录。中断后从 Git 核对工作树并重新执行。长期保留的源文件和生成指南归宿主 Git 管理。
 

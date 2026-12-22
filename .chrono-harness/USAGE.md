@@ -6,14 +6,20 @@ This repository owns default agent instructions, the rule selection protocol and
 
 ## Set up a checkout
 
-From the root, review the [pinned recipe](../.config/mise/conf.d/chrono-harness.toml) and run the following commands.
+From the root, review the [base tool recipe](../.config/mise/conf.d/chrono-harness.toml) and run the following commands.
 
 ```sh
 mise trust
 mise run harness-setup
 ```
 
-Setup installs tools and refreshes the root guide. The default policy is `pinned`. In [template answers](template-answers.yml), `tool_versions` selects stable, preview or an exact tag per tool. To try each selected organization tool's latest preview, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Use `stable` or an exact `v` tag instead when needed. Run normal setup again to restore the repository selection. CI installs registered tools through `.chrono-harness/ci/install.sh`. The same rules apply on branches, tags and detached HEAD.
+By default, setup resolves the latest public stable release of every requested Chrono command. The [template answers](template-answers.yml) set the default. Keep per-tool `tool_versions` choices (stable, preview or an exact tag) in sync with the [installation request](installer/request.json). The request also pins the Host Release resolver and its two platform checksums. The Rust and Verus pair stays fixed.
+
+For a temporary selection, run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Substitute `stable` or an exact `v` tag as needed. Normal setup restores the repository choices. These rules apply on branches, tags and detached HEAD.
+
+Check selected versions and platform digests in `.chrono-harness/state/tool-selection/versions.toml`. Setup uses the selected Instructions binary to refresh the English guide from the published rules. [Compare the publication and embedded catalog](../README.md#check-which-rules-reached-a-host) and include the refreshed guide in the candidate before checking its snapshot.
+
+The local checker uses the [component installer](ci/install.sh) to bind [registered commands](ci/component.json) from this checkout’s mise selection. GitHub Actions uses [fixed Action outputs](ci/fixed-components/action.yml) for the named bindings and the [base recipe](../.config/mise/conf.d/chrono-harness.toml) for the other tools. Dependency PRs update the Action pins separately.
 
 <a id="本仓验证"></a>
 ## Verify a candidate

@@ -8,9 +8,15 @@
 
 开发分支为 `dev`。日常 PR 合入开发分支，项目保留 `main` 作为稳定分支。本仓按[预览晋升流程](../README.zh-CN.md#发布本仓二进制)发布。
 
-首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。本仓的专用 CI 通过 .chrono-harness/ci/install.sh 安装登记的检查工具。各分支、标签和 detached HEAD 使用相同规则。
+首次检出运行 `mise trust` 和 `mise run harness-setup`。每次普通安装为所选 Chrono 命令解析各自最新的公开正式版。[模板答案](template-answers.yml) 选择默认通道，按工具指定的 `tool_versions`（stable、preview 或精确标签） 要与[安装请求](installer/request.json) 同步。请求单独固定 Host Release 解析器及两个平台的摘要。Rust 与 Verus 仍按固定版本配对。
 
-根指南的刷新命令为 `mise run harness-setup`。完整规则和本仓开发步骤见根 [CLAUDE.md](../CLAUDE.zh-CN.md)。
+临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 选择各工具的最新预览版。也可将 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+
+在 `.chrono-harness/state/tool-selection/versions.toml` 核对所选版本和平台摘要。安装后由本次选中的 Instructions 读取已发布规则，刷新英文指南。可用 `rules --host-root . --trace` 和追加 `--embedded` 的结果对照发布规则与内置目录。检查快照前将刷新的指南纳入候选提交。
+
+本地检查器通过[组件安装入口](ci/install.sh)，从当前检出的 mise 选择中绑定[登记命令](ci/component.json)。GitHub Actions 使用[固定 Action](ci/fixed-components/action.yml) 的指定输出，其余工具读取[基础配方](../.config/mise/conf.d/chrono-harness.toml)。Action 版本由依赖更新 PR 单独调整。
+
+完整规则和本仓开发步骤见[中文指南](../CLAUDE.zh-CN.md)。
 
 需要核对指定候选时，运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。若 PR 工具在结果中附带相关提醒，按需跟进或交接。
 
