@@ -872,6 +872,47 @@ fn input_drift_before_commit_rolls_back_without_touching_the_external_edit() {
 }
 
 #[test]
+fn external_bindings_reject_redirects_to_another_name_for_the_same_inode() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    thread_local! {
+        static REDIRECT: std::cell::RefCell<Option<(PathBuf, &'static str)>> = const { std::cell::RefCell::new(None) };
+    }
+    fn redirect(point: &str) {
+        REDIRECT.with_borrow_mut(|slot| {
+            if let Some((path, when)) = slot.as_ref() {
+                if point == *when {
+                    fs::remove_file(path).unwrap();
+                    symlink("second", path).unwrap();
+                    slot.take();
+                }
+            }
+        });
+    }
+    for checkpoint in ["prepared", "published-0"] {
+        let host = Host::new();
+        let requested = host.temp.path().join("chosen");
+        fs::hard_link(&host.method, host.temp.path().join("second")).unwrap();
+        symlink(&host.method, &requested).unwrap();
+        let before = host.snapshot();
+        let original = fs::metadata(&requested).unwrap();
+        REDIRECT.with_borrow_mut(|slot| *slot = Some((requested.clone(), checkpoint)));
+        let result =
+            test_support::init_with_checkpoint(&host.root, &requested, &host.context, redirect);
+        assert!(REDIRECT.with_borrow(Option::is_none));
+        let now = fs::metadata(&requested).unwrap();
+        assert_eq!((original.dev(), original.ino()), (now.dev(), now.ino()));
+        assert_eq!(fs::read_link(&requested).unwrap(), Path::new("second"));
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("external input changed after preparation"),
+            "{error}"
+        );
+        assert!(error.ends_with("unrestored=[]"), "{error}");
+        assert_eq!(host.snapshot(), before, "{checkpoint}");
+    }
+}
+
+#[test]
 fn installation_rejects_changed_objects_before_overwriting_the_destination() {
     thread_local! {
         static INPUT: std::cell::RefCell<Option<(PathBuf, &'static str)>> = const { std::cell::RefCell::new(None) };

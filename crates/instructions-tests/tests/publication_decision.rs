@@ -148,6 +148,51 @@ fn equal_and_absent_digests(bytes: &[u8; 32]) {
     assert(!missing_left);
 }
 
+#[cfg(verus_keep_ghost)]
+fn registered_inputs_and_aliases_require_the_expected_digest(
+    object: policy::transaction::Object, digest: &[u8; 32], other: &[u8; 32],
+)
+    requires object.bytes matches Some(bytes) && bytes@ == digest@, other@ != digest@,
+{
+    use policy::transaction::*;
+    let ordinary = literal_alias(false, &object, digest);
+    let alias = literal_alias(true, &object, digest);
+    let wrong_name = literal_alias(true, &object, other);
+    assert(!ordinary && alias && !wrong_name);
+    let missing = registered_object(None, digest);
+    let ok = registered_object(Some(object), digest);
+    assert(missing == Err::<Object, &str>("registered input disappeared"));
+    assert(ok == Ok::<Object, &str>(object));
+}
+
+#[cfg(verus_keep_ghost)]
+fn changed_or_unreadable_bindings_cannot_pass(
+    object: policy::transaction::Object, digest: &[u8; 32], error: u8,
+)
+    requires !(object.bytes matches Some(bytes) && bytes@ == digest@),
+{
+    use policy::transaction::*;
+    let absent = check_object::<u8>(Ok(None), None);
+    let lost = check_object::<u8>(Ok(None), Some(&object));
+    let unreadable = check_object(Err(error), None);
+    let changed = registered_object(Some(object), digest);
+    assert(absent == Ok::<bool, u8>(true) && lost == Ok::<bool, u8>(false));
+    assert(unreadable == Err::<bool, u8>(error));
+    assert(changed == Err::<Object, &str>("registered input changed during preparation"));
+}
+
+#[cfg(verus_keep_ghost)]
+fn external_bindings_reject_a_redirect_even_for_the_same_file(
+    expected: &policy::transaction::ExternalInput, current: &policy::transaction::ExternalInput,
+)
+    requires current.resolved@ != expected.resolved@,
+{
+    use policy::transaction::external_matches;
+    let exact = external_matches(expected, expected);
+    let redirected = external_matches(current, expected);
+    assert(exact && !redirected);
+}
+
 // Bind both entry points and the actual input to required_consumers.
 pub fn native_recipe() -> (&'static str, &'static str, &'static str) {
     (include_str!("../../../check.sh"),
