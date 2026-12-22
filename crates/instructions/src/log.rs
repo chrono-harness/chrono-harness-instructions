@@ -5,6 +5,75 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// The first complete --host-root pair wins. A trailing flag has no value.
+pub(crate) fn host_value<'a, T, F: Fn(&'a T) -> bool>(
+    args: &'a [T], flag: F,
+) -> (out: Option<&'a T>)
+    requires forall|a: &'a T| flag.requires((a,)),
+    ensures match out {
+        None => forall|i: int| 0 <= i && i + 1 < args.len() ==>
+            #[trigger] flag.ensures((&args@[i],), false),
+        Some(path) => exists|i: int| 0 <= i && i + 1 < args.len() && path == &args@[i + 1]
+            && #[trigger] flag.ensures((&args@[i],), true)
+            && forall|j: int| 0 <= j < i ==> #[trigger] flag.ensures((&args@[j],), false),
+    },
+{
+    let mut i = 0usize;
+    while i < args.len() && i + 1 < args.len()
+        invariant
+            i <= args.len(), forall|a: &'a T| flag.requires((a,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] flag.ensures((&args@[j],), false),
+        decreases args.len() - i,
+    {
+        if flag(&args[i]) { return Some(&args[i + 1]); }
+        i += 1;
+    }
+    None
+}
+
+/// Only a missing configuration permits independent execution.
+pub(crate) fn configured<M, E, C, F: FnOnce(&E) -> bool, B: FnOnce() -> Result<C, E>>(
+    metadata: Result<M, E>, missing: F, build: B,
+) -> (out: Result<Option<C>, E>)
+    requires
+        forall|e: &E| missing.requires((e,)),
+        metadata.is_ok() ==> build.requires(()),
+    ensures match metadata {
+        Ok(_) => match out {
+            Ok(Some(c)) => build.ensures((), Ok::<C, E>(c)),
+            Ok(None) => false,
+            Err(e) => build.ensures((), Err::<C, E>(e)),
+        },
+        Err(e) => (missing.ensures((&e,), true) && out == Ok::<Option<C>, E>(None))
+            || (missing.ensures((&e,), false) && out == Err::<Option<C>, E>(e)),
+    },
+{
+    match metadata {
+        Ok(_) => Ok(Some(build()?)),
+        Err(error) => if missing(&error) { Ok(None) } else { Err(error) },
+    }
+}
+
+/// A failed lookup or startup must never fall back to running the command alone.
+pub(crate) fn dispatch_session<C, T, E, D: FnOnce() -> Result<T, E>,
+    L: FnOnce(C) -> Result<T, E>>(
+    command: Result<Option<C>, E>, standalone: D, logged: L,
+) -> (out: Result<T, E>)
+    requires
+        command == Ok::<Option<C>, E>(None) ==> standalone.requires(()),
+        forall|c: C| command == Ok::<Option<C>, E>(Some(c)) ==> logged.requires((c,)),
+    ensures match command {
+        Err(e) => out == Err::<T, E>(e),
+        Ok(None) => standalone.ensures((), out),
+        Ok(Some(c)) => logged.ensures((c,), out),
+    },
+{
+    match command? {
+        None => standalone(),
+        Some(c) => logged(c),
+    }
+}
+
 /// Only a whole line can acknowledge startup. Keep the decoder's own error.
 pub(crate) fn ready_frame<'a, E, D: FnOnce(&'a [u8]) -> Result<bool, E>>(
     line: &'a [u8], decode: D,
@@ -145,11 +214,9 @@ mod native {
 
     type Completed = (CliOutput, io::Result<u8>);
 
-    // verus-boundary 2a2aa62f07dcf601a119ae75b3db385d7225187b2a846effacc90ef4923ee017 Borrow the OS path following --host-root for the diagnostics child.
+    // verus-boundary 76f22aa83c30c24b4eca5f7f679a84c74233b10eeb63102dd6b30ccb9fe53260 Supply OS flag comparisons and borrow the path selected by host_value.
     pub(crate) fn host(args: &[OsString]) -> &Path {
-        args.windows(2)
-            .find(|pair| pair[0] == "--host-root")
-            .map_or(Path::new("."), |pair| Path::new(&pair[1]))
+        super::host_value(args, |arg| arg == "--host-root").map_or(Path::new("."), Path::new)
     }
 
     // verus-boundary 5865ff65efdafc312a0048af742e5d77dabceae9d9381f22eb605ba902bcbabb Supply a bounded read and the Serde acknowledgement decoder to ready_frame.
@@ -187,26 +254,28 @@ mod native {
         )
     }
 
-    // verus-boundary f32b59de86a933626819a59b8e115f98982f1648345b3aee6acadae1de0dcec8 Inspect host logging metadata and construct the OS process with its configured streams.
+    // verus-boundary d28173b35771b24c56b3721bf7d9483433995eeb2030f11b47ca44c3e1a82166 Supply OS metadata, NotFound classification and command construction to configured.
     pub(crate) fn command(args: &[OsString], pid: u32) -> io::Result<Option<Command>> {
         let root = host(args);
-        match fs::symlink_metadata(root.join(".chrono-harness/logging.json")) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-            Ok(_) => {}
-        }
-        let operation = args.first().map_or(OsStr::new("help"), OsString::as_os_str);
-        let mut command = Command::new("chrono-diagnostics");
-        command
-            .arg("cli-events-v1")
-            .arg(root.canonicalize()?)
-            .arg("chrono-instructions")
-            .arg(operation.to_string_lossy().as_ref())
-            .arg(pid.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
-        Ok(Some(command))
+        let metadata = fs::symlink_metadata(root.join(".chrono-harness/logging.json"));
+        super::configured(
+            metadata,
+            |error| error.kind() == io::ErrorKind::NotFound,
+            || {
+                let operation = args.first().map_or(OsStr::new("help"), OsString::as_os_str);
+                let mut command = Command::new("chrono-diagnostics");
+                command
+                    .arg("cli-events-v1")
+                    .arg(root.canonicalize()?)
+                    .arg("chrono-instructions")
+                    .arg(operation.to_string_lossy().as_ref())
+                    .arg(pid.to_string())
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::inherit());
+                Ok(command)
+            },
+        )
     }
 
     // verus-boundary 1c7913baf07410ae435389fa17c15ddcf609edc9e6dc3b7303fb45c411df617a Own the pipes and render the startup_failure and finish_session results.
@@ -239,21 +308,26 @@ mod native {
         Ok((result, exit))
     }
 
-    // verus-boundary d46b7ecab4fab068c2c69949cfd38b49b96b030a87954b2cb969042b697264d0 Spawn the diagnostics process when configured and supply the host dispatch callback.
+    // verus-boundary 5c648fe7c574222846faaf8b7b690cd9a32bf81f9b4ab3f977eb2e19da2ab500 Provide dispatch_session with the host command and the child spawn and pipe adapters.
     pub(crate) fn run(args: &[OsString]) -> Result<Completed, StartError> {
-        let Some(mut command) = command(args, std::process::id())? else {
-            let result = chrono_instructions::dispatch(args);
-            let exit = result.exit_code;
-            return Ok((result, Ok(exit)));
-        };
-        let mut child = command.spawn()?;
-        let input = child.stdin.take().expect("requested stdin pipe");
-        let output = child.stdout.take().expect("requested stdout pipe");
-        communicate(
-            input,
-            output,
-            || child.wait().map(|s| s.code()),
-            || chrono_instructions::dispatch(args),
+        super::dispatch_session(
+            command(args, std::process::id()).map_err(StartError::from),
+            || {
+                let result = chrono_instructions::dispatch(args);
+                let exit = result.exit_code;
+                Ok((result, Ok(exit)))
+            },
+            |mut command| {
+                let mut child = command.spawn()?;
+                let input = child.stdin.take().expect("requested stdin pipe");
+                let output = child.stdout.take().expect("requested stdout pipe");
+                communicate(
+                    input,
+                    output,
+                    || child.wait().map(|s| s.code()),
+                    || chrono_instructions::dispatch(args),
+                )
+            },
         )
     }
 

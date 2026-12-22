@@ -1360,6 +1360,91 @@ fn cli_runtime_uses_the_selected_host_and_public_diagnostics_command() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_runtime_preserves_non_directory_logging_configuration_errors() {
+    let root = tempfile::tempdir().unwrap();
+    let host_root = root.path().join("host-root");
+    fs::write(&host_root, b"file").unwrap();
+    let args = vec![
+        "generate".into(),
+        "--host-root".into(),
+        host_root.into_os_string(),
+    ];
+    let error = command_log::command(&args, 812).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory);
+}
+
+#[test]
+fn startup_errors_never_dispatch_an_unlogged_command() {
+    use std::io::ErrorKind;
+    let result = command_log::configured(
+        Err::<(), _>(ErrorKind::PermissionDenied),
+        |error| *error == ErrorKind::NotFound,
+        || -> Result<(), _> { panic!("built after failed lookup") },
+    );
+    let unavailable = command_log::dispatch_session(
+        result,
+        || -> Result<u8, _> { panic!("ignored failed lookup") },
+        |_| panic!("spawned after failed lookup"),
+    );
+    assert_eq!(unavailable, Err(ErrorKind::PermissionDenied));
+    let absent = command_log::configured(
+        Err::<(), _>(ErrorKind::NotFound),
+        |error| *error == ErrorKind::NotFound,
+        || -> Result<(), _> { panic!("built without configuration") },
+    );
+    let direct = command_log::dispatch_session(
+        absent,
+        || Ok(1u8),
+        |_| panic!("spawned without configuration"),
+    );
+    assert_eq!(direct, Ok(1));
+    let configured = command_log::configured(
+        Ok::<_, ErrorKind>(()),
+        |_| panic!("tested an absent error"),
+        || Ok(812u32),
+    );
+    let failed = command_log::dispatch_session(
+        configured,
+        || panic!("retried without logging"),
+        |pid| {
+            assert_eq!(pid, 812);
+            Err::<u8, _>(ErrorKind::BrokenPipe)
+        },
+    );
+    assert_eq!(failed, Err(ErrorKind::BrokenPipe));
+    let bad_root = command_log::configured(
+        Ok::<_, ErrorKind>(()),
+        |_| panic!("tested an absent error"),
+        || Err::<(), _>(ErrorKind::InvalidInput),
+    );
+    assert_eq!(bad_root, Err(ErrorKind::InvalidInput));
+}
+
+#[test]
+fn diagnostics_selects_the_first_complete_host_pair() {
+    assert_eq!(command_log::host(&[]), Path::new("."));
+    assert_eq!(
+        command_log::host(&["generate".into(), "--host-root".into()]),
+        Path::new(".")
+    );
+    let args = [
+        "--host-root".into(),
+        "first".into(),
+        "--host-root".into(),
+        "second".into(),
+    ];
+    assert_eq!(command_log::host(&args), Path::new("first"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        let value = OsString::from_vec(vec![0xff, b'a']);
+        let args = ["rules".into(), "--host-root".into(), value.clone()];
+        assert_eq!(command_log::host(&args), Path::new(&value));
+    }
+}
+
 #[test]
 fn ready_requires_a_whole_acknowledgement_within_the_read_limit() {
     let ack = b"{\"ready\":true}\n";

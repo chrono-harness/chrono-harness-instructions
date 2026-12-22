@@ -305,6 +305,37 @@ fn written_output_preserves_the_business_exit_or_original_logging_error(business
 }
 
 #[cfg(verus_keep_ghost)]
+fn startup_keeps_lookup_build_and_child_errors(first: u64, second: u64) {
+    use policy::runtime_log::{configured, dispatch_session};
+    let denied = configured(Err::<u8, u64>(first),
+        |_: &u64| -> (r: bool) ensures !r, { false },
+        || -> (r: Result<u8, u64>) ensures r.is_ok(), { Ok(1) });
+    assert(denied == Err::<Option<u8>, u64>(first));
+    let absent = configured(Err::<u8, u64>(first),
+        |_: &u64| -> (r: bool) ensures r, { true },
+        || -> (r: Result<u8, u64>) ensures r.is_ok(), { Ok(1) });
+    let direct = dispatch_session(absent,
+        || -> (r: Result<u8, u64>) ensures r == Ok::<u8, u64>(7), { Ok(7) },
+        |_: u8| -> (r: Result<u8, u64>) ensures r.is_err(), { Err(first) });
+    assert(direct == Ok::<u8, u64>(7));
+    let bad = configured(Ok::<u8, u64>(0),
+        |_: &u64| -> (r: bool) ensures r, { true },
+        || -> (r: Result<u8, u64>) ensures r == Err::<u8, u64>(first), { Err(first) });
+    let rejected = dispatch_session(bad,
+        || -> (r: Result<u8, u64>) ensures r.is_ok(), { Ok(0) },
+        |_: u8| -> (r: Result<u8, u64>) ensures r.is_ok(), { Ok(1) });
+    assert(rejected == Err::<u8, u64>(first));
+    let selected = configured(Ok::<u8, u64>(0),
+        |_: &u64| -> (r: bool) ensures r, { true },
+        || -> (r: Result<u8, u64>) ensures r == Ok::<u8, u64>(2), { Ok(2) });
+    let failed = dispatch_session(selected,
+        || -> (r: Result<u8, u64>) ensures r.is_ok(), { Ok(0) },
+        |c: u8| -> (r: Result<u8, u64>) ensures c == 2 ==> r == Err::<u8, u64>(second),
+            { Err(second) });
+    assert(failed == Err::<u8, u64>(second));
+}
+
+#[cfg(verus_keep_ghost)]
 fn logging_frames_retain_the_exit_and_the_first_failed_write(code: u8, failure: u64) {
     use policy::runtime_log::{ready_frame, send_frames, write_streams};
     proof { reveal_strlit(""); reveal_strlit("log"); }
