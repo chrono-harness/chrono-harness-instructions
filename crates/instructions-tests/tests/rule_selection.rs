@@ -322,7 +322,7 @@ fn heading_depth_reserves_one_level_for_an_output_title() {
     let seventh = section_depth(6, 7);
     let untitled = rendered_depth(6, false);
     let titled = rendered_depth(6, true);
-    assert(first && !skipped && sixth && !seventh);
+    assert(first == Some(1u8) && skipped.is_none() && sixth == Some(6u8) && seventh.is_none());
     assert(untitled == Some(6u8) && titled.is_none());
 }
 

@@ -296,20 +296,17 @@ impl InitSources {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8ff861a8c2c027de466ad0313923ede1752f2e49c629b453d8ac3a3ac7b5e62d Render the selected root frame with manifest and source paths.
+// verus-boundary b357bfbb456c89a5176d4e825add896986040f18aba1b1b6bf1438f1e9dab458 Supply registered source paths and envelope markers to guide_block.
 fn managed_block(manifest: &Manifest, frame: &str, body: &str) -> Vec<u8> {
-    let mut block = BEGIN.to_vec();
-    block.extend_from_slice(
-        format!(
-            "\n{frame}\n\nmanifest: `{MANIFEST}`\ncatalog: `{}`\nhost_context: `{}`\n\n{}\n",
-            manifest.catalog,
-            manifest.host_context,
-            manifest.root().title_body(body)
-        )
-        .as_bytes(),
-    );
-    block.extend_from_slice(END);
-    block
+    manifest.root().guide_block(
+        frame,
+        body,
+        MANIFEST,
+        &manifest.catalog,
+        &manifest.host_context,
+        BEGIN,
+        END,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -529,7 +526,7 @@ fn raw_manifest(locale: &str) -> Result<Manifest, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1a5958e93482bdb9add8523fe70ddf8de5d15aa07eee05dab51bc2b044fd2a78 Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
+// verus-boundary e8267eb7e8632b81d99fc74e0c7fe9b8798a29c6b03b7d14e187b90bfba21534 Supply filesystem and Serde snapshots to path, registration, override, in_order rendering and projection ownership decisions.
 fn prepare(
     host: &Path,
     mut selected: Option<InitSources>,
@@ -743,8 +740,7 @@ fn prepare(
     for (path, bytes) in pending {
         changes.push(Change::new(root.join(path), None, bytes));
     }
-    let mut rendered = Vec::new();
-    for output in &manifest.outputs {
+    let rendered = catalog::in_order(&manifest.outputs, Vec::new(), |mut rendered, _, output| {
         let catalog::Composition {
             markdown: body,
             locale,
@@ -755,7 +751,8 @@ fn prepare(
         } else {
             rendered.push((output, output.projection(&locale.projection_notice, &body)));
         }
-    }
+        Ok::<_, String>(rendered)
+    })?;
     let block = &rendered
         .iter()
         .find(|(o, _)| o.format == Format::RootGuide)
