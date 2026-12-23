@@ -696,6 +696,26 @@ pub(crate) open spec fn rejected<A,B,E,F: Fn(usize, A) -> Result<B,E>>(
         && visit.ensures((prefix.len() as usize, rows[prefix.len() as int]), Err::<B,E>(error))
 }
 
+/// Staging and input binding both finish the first group before touching the second.
+pub(crate) fn map_pair<A,B,T,E,F: Fn(usize, A) -> Result<T,E>, G: Fn(usize, B) -> Result<T,E>>(
+    first: Vec<A>, second: Vec<B>, read: F, next: G,
+) -> (out: Result<(Vec<T>, Vec<T>), E>)
+    requires forall|i: usize, a: A| read.requires((i,a)),
+        forall|i: usize, b: B| next.requires((i,b)),
+    ensures match out {
+        Ok((a,b)) => a.len() == first.len() && b.len() == second.len()
+            && mapped(first@, &read, a@) && mapped(second@, &next, b@),
+        Err(e) => rejected(first@, &read, e)
+            || (exists|a: Seq<T>| a.len() == first.len() && #[trigger] mapped(first@, &read, a)
+                && rejected(second@, &next, e)),
+    },
+{
+    let a = map_rows(first, read)?;
+    assert(mapped(first@, &read, a@));
+    let b = map_rows(second, next)?;
+    Ok((a,b))
+}
+
 pub(crate) fn bind_groups<A,B,T,E,F: Fn(usize, A) -> Result<T,E>,
     G: Fn(usize, B) -> Result<T,E>, H: FnOnce() -> Result<T,E>>(
     inputs: Vec<A>, retained: Vec<B>, alias: bool, read: F, keep: G, link: H,
@@ -713,9 +733,7 @@ pub(crate) fn bind_groups<A,B,T,E,F: Fn(usize, A) -> Result<T,E>,
                         && alias && link.ensures((), Err::<T,E>(e))))),
     },
 {
-    let a = map_rows(inputs, read)?;
-    assert(mapped(inputs@, &read, a@));
-    let b = map_rows(retained, keep)?;
+    let (a,b) = map_pair(inputs, retained, read, keep)?;
     assert(mapped(retained@, &keep, b@));
     let c = if alias {
         let result = link();
@@ -735,6 +753,131 @@ use std::path::{Path, PathBuf};
 pub(super) type Change = FileChange<PathBuf>;
 
 verus! {
+
+/// Charge the old and new contents together, before any staging or ancestor IO.
+pub(crate) open spec fn staging_cost<P>(rows: Seq<FileChange<P>>) -> nat
+    decreases rows.len(),
+{
+    if rows.len() == 0 { 0 } else {
+        let old = match rows[0].before { Some(s) => s.bytes@.len(), None => 0nat };
+        let new = match rows[0].after { After::Regular(bytes, _) => bytes@.len(), _ => 0nat };
+        old + new + staging_cost(rows.skip(1))
+    }
+}
+
+pub(crate) fn fits<P>(changes: &[FileChange<P>], limit: u64) -> (ok: bool)
+    ensures ok == (staging_cost(changes@) <= limit),
+{
+    let mut left = limit;
+    assert(changes@.skip(0) =~= changes@);
+    for i in 0..changes.len()
+        invariant left + staging_cost(changes@) == limit + staging_cost(changes@.skip(i as int)),
+    {
+        proof {
+            let rows = changes@.skip(i as int);
+            assert(rows[0] == changes@[i as int]);
+            assert(rows.skip(1) =~= changes@.skip(i+1));
+        }
+        let Some(rest) = changes[i].reserve_bytes(left) else { return false; };
+        left = rest;
+    }
+    true
+}
+
+/// The native path iterator starts at the destination and stops before the host.
+/// A direct child therefore has no ancestors inside the host.
+pub(crate) fn ancestors<T>(chain: &[T]) -> (out: &[T])
+    ensures out@ == if chain.len() == 0 { Seq::empty() } else { chain@.skip(1) },
+{
+    if chain.is_empty() { chain } else { &chain[1..] }
+}
+
+/// Match the first planned directory in path order, without a second path index.
+pub(crate) fn first_match<T, F: Fn(&T) -> bool>(rows: &[T], same: F) -> (out: Option<usize>)
+    requires forall|row: &T| same.requires((row,)),
+    ensures match out {
+        Some(i) => i < rows.len() && same.ensures((&rows@[i as int],), true) &&
+            forall|j:int| 0 <= j < i ==> #[trigger] same.ensures((&rows@[j],), false),
+        None => forall|j:int| 0 <= j < rows.len() ==> #[trigger] same.ensures((&rows@[j],), false),
+    },
+{
+    for i in 0..rows.len()
+        invariant forall|row: &T| same.requires((row,)),
+            forall|j:int| 0 <= j < i ==> #[trigger] same.ensures((&rows@[j],), false),
+    {
+        let matched = same(&rows[i]);
+        assert(same.ensures((&rows@[i as int],), matched));
+        if matched { return Some(i); }
+    }
+    None
+}
+
+pub(crate) enum ParentBinding<'a, T> { Original(&'a Object), Created(&'a T) }
+
+/// Never reclassify an original as a planned directory. No binding is an error.
+pub(crate) fn parent_binding<'a, T, F: Fn(&T) -> bool>(
+    original: Option<&'a Object>, created: &'a [T], same: F,
+) -> (out: Result<ParentBinding<'a,T>, &'static str>)
+    requires forall|row: &T| same.requires((row,)),
+    ensures match original {
+        Some(obj) => out == Ok(ParentBinding::Original(obj)),
+        None => match out {
+            Err(e) => e == "unbound publication parent" &&
+                forall|j:int| 0 <= j < created.len() ==> #[trigger] same.ensures((&created@[j],), false),
+            Ok(ParentBinding::Created(entry)) => exists|i:int| 0 <= i < created.len() && entry == &created@[i]
+                && #[trigger] same.ensures((&created@[i],), true) &&
+                forall|j:int| 0 <= j < i ==> #[trigger] same.ensures((&created@[j],), false),
+            _ => false,
+        },
+    },
+{
+    if let Some(obj) = original { return Ok(ParentBinding::Original(obj)); }
+    match first_match(created, same) {
+        Some(i) => Ok(ParentBinding::Created(&created[i])),
+        None => Err("unbound publication parent"),
+    }
+}
+
+pub(crate) fn check_ancestors<T,E,F: Fn(bool, usize, &T) -> Result<(), E>, H: FnOnce() -> E>(
+    host: &[u8], expected: &[u8], changed: H, chain: &[T], visit: F,
+) -> (out: Result<(),E>)
+    requires changed.requires(()), forall|f:bool, i:usize, row:&T| visit.requires((f,i,row)),
+    ensures if host@ != expected@ {
+        out matches Err(e) && changed.ensures((), e)
+    } else {
+        exists|parents:&[T]| parents@ == (if chain.len()==0 { Seq::empty() } else { chain@.skip(1) })
+            && #[trigger] installed_group(parents, false, &visit, out)
+    },
+{
+    if !verified_bytes::equal(host, expected) { return Err(changed()); }
+    let parents = ancestors(chain);
+    let result = install_group(parents, false, &visit);
+    assert(installed_group(parents, false, &visit, result));
+    result
+}
+
+/// A planned directory is not yet on disk. Only existing parents need a snapshot.
+pub(crate) fn parent_snapshot<T,A,E,F: Fn(&T) -> bool, G: FnOnce() -> Result<A,E>>(
+    directories: &[T], same: F, read: G,
+) -> (out: Result<Option<A>,E>)
+    requires forall|row:&T| same.requires((row,)), read.requires(()),
+    ensures match out {
+        Ok(None) => exists|j:int| 0 <= j < directories.len() &&
+            #[trigger] same.ensures((&directories@[j],), true),
+        _ => (forall|j:int| 0 <= j < directories.len() ==>
+            #[trigger] same.ensures((&directories@[j],), false)) && match out {
+                Ok(Some(a)) => read.ensures((), Ok::<A,E>(a)),
+                Err(e) => read.ensures((), Err::<A,E>(e)),
+                _ => false,
+            },
+    },
+{
+    if first_match(directories, same).is_some() { return Ok(None); }
+    let result = read();
+    assert(read.ensures((), result));
+    Ok(Some(result?))
+}
+
 pub(crate) struct Snapshot {
     pub bytes: Vec<u8>,
     pub mode: u32,
@@ -1138,7 +1281,7 @@ fn target(root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e9412ba438d48433c320e8dfcaf165a4238caab5644be74acb14bbe834873a04 Create staged objects and backups after reserve_bytes admits all file changes.
+// verus-boundary 6ce2b02d9492466fd08559e59cd106f3a07d2b2992ac3c88ada933c8d4c6f312 Supply bounded path chains, snapshots and staging IO to fits, parent_snapshot and map_pair.
 fn build_plan(
     root: &Path,
     directory: &Path,
@@ -1148,78 +1291,92 @@ fn build_plan(
     byte_limit: u64,
     fault: &Fault,
 ) -> Result<Plan, String> {
-    let mut parents = BTreeMap::new();
-    let mut dir_entries = Vec::new();
-    let mut files = Vec::new();
-    let mut left = byte_limit;
-    for change in &changes {
-        left = change
-            .reserve_bytes(left)
-            .ok_or("instruction staging exceeds declared output byte limit")?;
+    if !fits(&changes, byte_limit) {
+        return Err("instruction staging exceeds declared output byte limit".into());
     }
-    for destination in directories.iter().chain(changes.iter().map(|c| &c.path)) {
-        for parent in destination.ancestors().skip(1).take_while(|p| *p != root) {
-            if !directories.iter().any(|path| path == parent) {
-                parents.insert(
-                    relative(root, parent)?,
-                    observe(parent)?.ok_or("publication parent disappeared")?,
-                );
+    let destinations: Vec<_> = directories
+        .iter()
+        .chain(changes.iter().map(|c| &c.path))
+        .collect();
+    let parents =
+        crate::catalog::in_order(&destinations, BTreeMap::new(), |parents, _, destination| {
+            let chain: Vec<_> = destination.ancestors().take_while(|p| *p != root).collect();
+            crate::catalog::in_order(ancestors(&chain), parents, |mut parents, _, parent| {
+                let binding = parent_snapshot(
+                    &directories,
+                    |path| path == *parent,
+                    || {
+                        Ok::<_, String>((
+                            relative(root, parent)?,
+                            observe(parent)?.ok_or("publication parent disappeared")?,
+                        ))
+                    },
+                )?;
+                if let Some((name, object)) = binding {
+                    parents.insert(name, object);
+                }
+                Ok::<_, String>(parents)
+            })
+        })?;
+    let (dir_entries, files) = map_pair(
+        directories,
+        changes,
+        |i, path| {
+            let name = relative(root, &path)?;
+            if super::metadata(&target(root, &name)?)?.is_some() {
+                return Err(super::error(
+                    &path,
+                    "directory destination changed during preparation",
+                ));
             }
-        }
-    }
-    for (i, path) in directories.into_iter().enumerate() {
-        let name = relative(root, &path)?;
-        if super::metadata(&target(root, &name)?)?.is_some() {
-            return Err(super::error(
-                &path,
-                "directory destination changed during preparation",
-            ));
-        }
-        let staged = directory.join(format!("dir-{i}"));
-        fs::create_dir(&staged).map_err(|e| super::error(&staged, e))?;
-        dir_entries.push(Entry {
-            target: name,
-            before: None,
-            next: observe(&staged)?.unwrap(),
-            backup: None,
-        });
-        fault.at(&format!("staged-dir-{i}"))?;
-    }
-    for (i, change) in changes.into_iter().enumerate() {
-        let name = relative(root, &change.path)?;
-        let before = change.before.as_ref().map(|b| Object {
-            identity: b.identity.clone(),
-            bytes: Some(sha256(&b.bytes)),
-            mode: b.mode,
-        });
-        if observe(&target(root, &name)?)? != before {
-            return Err(super::error(
-                &change.path,
-                "destination changed during preparation",
-            ));
-        }
-        let next = directory.join(format!("next-{i}"));
-        match change.after {
-            After::Regular(bytes, mode) => write(&next, &bytes, mode)?,
-            After::RelativeAlias => {
-                symlink("CLAUDE.md", &next).map_err(|e| super::error(&next, e))?
+            let staged = directory.join(format!("dir-{i}"));
+            fs::create_dir(&staged).map_err(|e| super::error(&staged, e))?;
+            let entry = Entry {
+                target: name,
+                before: None,
+                next: observe(&staged)?.unwrap(),
+                backup: None,
+            };
+            fault.at(&format!("staged-dir-{i}"))?;
+            Ok::<_, String>(entry)
+        },
+        |i, change| {
+            let name = relative(root, &change.path)?;
+            let before = change.before.as_ref().map(|b| Object {
+                identity: b.identity.clone(),
+                bytes: Some(sha256(&b.bytes)),
+                mode: b.mode,
+            });
+            if !check_object(observe(&target(root, &name)?), before.as_ref())? {
+                return Err(super::error(
+                    &change.path,
+                    "destination changed during preparation",
+                ));
             }
-        }
-        let backup = if let Some(before) = change.before {
-            let path = directory.join(format!("original-{i}"));
-            write(&path, &before.bytes, before.mode)?;
-            observe(&path)?
-        } else {
-            None
-        };
-        files.push(Entry {
-            target: name,
-            before,
-            next: observe(&next)?.unwrap(),
-            backup,
-        });
-        fault.at(&format!("staged-file-{i}"))?;
-    }
+            let next = directory.join(format!("next-{i}"));
+            match change.after {
+                After::Regular(bytes, mode) => write(&next, &bytes, mode)?,
+                After::RelativeAlias => {
+                    symlink("CLAUDE.md", &next).map_err(|e| super::error(&next, e))?
+                }
+            }
+            let backup = if let Some(before) = change.before {
+                let path = directory.join(format!("original-{i}"));
+                write(&path, &before.bytes, before.mode)?;
+                observe(&path)?
+            } else {
+                None
+            };
+            let entry = Entry {
+                target: name,
+                before,
+                next: observe(&next)?.unwrap(),
+                backup,
+            };
+            fault.at(&format!("staged-file-{i}"))?;
+            Ok(entry)
+        },
+    )?;
     Ok(Plan {
         host: identity(root)?,
         directories: dir_entries,
@@ -1230,36 +1387,46 @@ fn build_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 06cb69fc36ef5d37b63f38590edcbae2792dc46cb209800cc6419c8927b03592 Reopen ancestors and supply filesystem facts to created_parent and original_parent.
+// verus-boundary cccb6b7f51f10e87c8061180ee881f392ddd9715cdf21d200cd1e5e63690ef97 Reopen ancestors for check_ancestors, parent_binding and the original and created identity checks.
 fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
-    if identity(root)? != plan.host {
-        return Err("publication host identity changed; preserve state".into());
-    }
-    for parent in path.ancestors().skip(1).take_while(|p| *p != root) {
-        let name = relative(root, parent)?;
-        let observed = super::metadata(parent)?;
-        let current = observed.as_ref().map(|_| identity(parent)).transpose()?;
-        if let Some(expected) = plan.parents.get(&name) {
-            if !original_parent(observed.is_some_and(|m| m.is_dir()), expected, || {
-                observe(parent)
-            })? {
-                return Err(super::error(
-                    parent,
-                    "original publication parent changed; preserve pending state",
-                ));
+    let host = identity(root)?;
+    let chain: Vec<_> = path.ancestors().take_while(|p| *p != root).collect();
+    check_ancestors(
+        host.as_bytes(),
+        plan.host.as_bytes(),
+        || "publication host identity changed; preserve state".to_string(),
+        &chain,
+        |_, _, parent| {
+            let name = relative(root, parent)?;
+            let observed = super::metadata(parent)?;
+            let current = observed.as_ref().map(|_| identity(parent)).transpose()?;
+            let binding = parent_binding(plan.parents.get(&name), &plan.directories, |entry| {
+                entry.target == name
+            })
+            .map_err(|e| super::error(parent, e))?;
+            match binding {
+                ParentBinding::Original(expected) => {
+                    if !original_parent(observed.is_some_and(|m| m.is_dir()), expected, || {
+                        observe(parent)
+                    })? {
+                        return Err(super::error(
+                            parent,
+                            "original publication parent changed; preserve pending state",
+                        ));
+                    }
+                }
+                ParentBinding::Created(created) => {
+                    if !created_parent(current.as_ref(), &created.next.identity) {
+                        return Err(super::error(
+                            parent,
+                            "created publication parent changed; preserve pending state",
+                        ));
+                    }
+                }
             }
-        } else if let Some(created) = plan.directories.iter().find(|e| e.target == name) {
-            if !created_parent(current.as_ref(), &created.next.identity) {
-                return Err(super::error(
-                    parent,
-                    "created publication parent changed; preserve pending state",
-                ));
-            }
-        } else {
-            return Err(super::error(parent, "unbound publication parent"));
-        }
-    }
-    Ok(())
+            Ok(())
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
