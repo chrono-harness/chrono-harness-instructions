@@ -24,6 +24,24 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn command_errors_preserve_the_phase_and_original_exit(business: u8, cause: u32, logged: u8) {
+    use policy::cli_entry::command_exit;
+    use policy::runtime_log::StartupError;
+    let write = |code: u8| -> (r: (u8,bool)) ensures r == (code, true), { (code, true) };
+    let reported = command_exit::<u8,u32,_>(Err(StartupError::Reported), write);
+    assert(reported == (2u8, None));
+    let config = command_exit(Err(StartupError::Transport(cause)), write);
+    assert(config == (2u8, Some(("E_LOG_CONFIG", cause, None))));
+    let transport = command_exit(Ok((business, Err(cause))), write);
+    assert(transport == (2u8, Some(("E_LOG_WRITE", cause, Some(business)))));
+    let complete = command_exit::<u8,u32,_>(Ok((business, Ok(logged))), write);
+    assert(complete == (logged, None));
+    let lost = command_exit(Ok((business, Err(cause))),
+        |code:u8| -> (r:(u8,bool)) ensures r == (code,false), { (code,false) });
+    assert(lost == (1u8, None));
+}
+
+#[cfg(verus_keep_ghost)]
 fn empty_transaction_rechecks_and_directory_only_work_stages(first: u8, later: u8) {
     use policy::transaction::transact;
     let check = |v: u8| -> (r: Result<(), u8>) ensures r == Err::<(),u8>(v), { Err(v) };

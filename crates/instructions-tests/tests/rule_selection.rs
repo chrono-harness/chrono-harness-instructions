@@ -120,6 +120,44 @@ fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn only_complete_distinct_options_reach_the_selected_host() {
+    use policy::host_paths::{CommandRoute, Options, Generation, generation, InitOption::*};
+    let first = Options::empty().insert(Locale, 4u8, false);
+    assert(first.is_some());
+    let host = first.unwrap().insert(Host, 1u8, false);
+    assert(host.is_some());
+    let ctx = host.unwrap().insert(Context, 3u8, false);
+    assert(ctx.is_some());
+    let complete = ctx.unwrap().insert(Method, 2u8, false);
+    assert(complete.is_some());
+    let call = generation(CommandRoute::Init, complete, false);
+    assert(call == Generation::Init(1u8, Some(2u8), Some(3u8), Some(4u8)));
+    let duplicate = Options::empty().insert(Host, 1u8, false);
+    let repeated = duplicate.unwrap().insert(Host, 1u8, false);
+    let rejected = generation(CommandRoute::Generate, repeated, false);
+    assert(rejected is Usage);
+    let missing = generation(CommandRoute::Init, Some(Options::<u8>::empty()), false);
+    assert(missing is Usage);
+    let host_only = Options::empty().insert(Host, 8u8, false);
+    let dangling = generation(CommandRoute::Init, host_only, true);
+    assert(dangling is Usage);
+    let host_only = Options::empty().insert(Host, 8u8, false);
+    let generate = generation(CommandRoute::Generate, host_only, false);
+    assert(generate == Generation::Generate(8u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn business_results_separate_data_failure_and_usage(text: String, error: String, usage: String) {
+    use policy::host_paths::CliOutput;
+    let ok = CliOutput::command(Ok(text));
+    let failed = CliOutput::command(Err(error));
+    let malformed = CliOutput::usage(usage);
+    assert(ok.exit_code == 0 && ok.stdout == text && ok.stderr@.len() == 0);
+    assert(failed.exit_code == 1 && failed.stdout@.len() == 0 && failed.stderr == error);
+    assert(malformed.exit_code == 2 && malformed.stdout@.len() == 0 && malformed.stderr == usage);
+}
+
+#[cfg(verus_keep_ghost)]
 fn replacement_and_trace_keep_the_same_host_bytes(bytes: &[u8], block: &[u8],
     start: usize, end: usize)
     requires 0 < start < end < bytes.len(),

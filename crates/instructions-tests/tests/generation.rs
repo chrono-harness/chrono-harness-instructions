@@ -21,9 +21,11 @@ use std::fs;
 #[cfg(not(verus_keep_ghost))]
 use std::path::{Path, PathBuf};
 #[cfg(not(verus_keep_ghost))]
-#[path = "../../instructions/src/log.rs"]
+#[path = "../../instructions/src/main.rs"]
 #[allow(dead_code)]
-mod command_log;
+mod cli;
+#[cfg(not(verus_keep_ghost))]
+use cli::log as command_log;
 #[cfg(not(verus_keep_ghost))]
 use tempfile::TempDir;
 
@@ -3156,5 +3158,174 @@ fn english_and_chinese_publications_select_the_same_root_rules() {
     for (a, b) in zh.iter().zip(en) {
         assert_eq!(a["id"], b["id"]);
         assert_ne!(a["text"], b["text"], "{}", a["id"]);
+    }
+}
+
+#[test]
+fn startup_exit_reports_one_unhandled_error_without_a_business_status() {
+    use std::io;
+    use std::process::ExitCode;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let reported = command_log::communicate(
+        Vec::new(),
+        &b""[..],
+        || Ok(Some(2)),
+        || panic!("business ran after startup failure"),
+    );
+    let exit = cli::deliver(reported, &mut stdout, &mut stderr);
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty() && stderr.is_empty());
+
+    let message = "cannot start\n\"配置\"";
+    let failed = command_log::communicate(
+        Vec::new(),
+        &b""[..],
+        || Err(io::Error::other(message)),
+        || panic!("unlogged command"),
+    );
+    let exit = cli::deliver(failed, &mut stdout, &mut stderr);
+    assert_eq!(exit, ExitCode::from(2));
+    assert!(stdout.is_empty());
+    assert_emergency(&stderr, "E_LOG_CONFIG", message, None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn assert_emergency(bytes: &[u8], code: &str, cause: &str, business: Option<u8>) {
+    let line = bytes.strip_suffix(b"\n").expect("missing terminal newline");
+    assert!(!line.contains(&b'\n'));
+    let record: serde_json::Value = serde_json::from_slice(line).unwrap();
+    assert_eq!(
+        record,
+        serde_json::json!({
+            "schema": "chrono-log/v1",
+            "event": "runtime.logging_failed",
+            "producer": "chrono-instructions",
+            "error": {"error": {
+                "code": code, "message": cause, "context": {"operation_exit_code": business}
+            }}
+        })
+    );
+}
+
+#[test]
+fn delivery_keeps_the_business_status_and_appends_only_transport_errors() {
+    use std::io;
+    use std::process::ExitCode;
+    let host = Host::new();
+    let cause = "failed wait\nsecond line";
+    for (args, business) in [
+        (vec!["--version".into()], 0),
+        (
+            vec![
+                "generate".into(),
+                "--host-root".into(),
+                host.root.as_os_str().to_owned(),
+            ],
+            1,
+        ),
+        (vec!["generate".into()], 2),
+    ] {
+        let expected = dispatch(&args);
+        assert_eq!(expected.exit_code, business);
+        for (joined, exit) in [(Some(business), business), (Some(2), 2), (None, 2)] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let result = command_log::communicate(
+                Vec::new(),
+                &b"{\"ready\":true}\n"[..],
+                || {
+                    joined
+                        .map(|n| Some(i32::from(n)))
+                        .ok_or_else(|| io::Error::other(cause))
+                },
+                || dispatch(&args),
+            );
+            assert_eq!(
+                cli::deliver(result, &mut stdout, &mut stderr),
+                ExitCode::from(exit)
+            );
+            assert_eq!(stdout, expected.stdout.as_bytes());
+            let rest = stderr.strip_prefix(expected.stderr.as_bytes()).unwrap();
+            if joined.is_none() {
+                assert_emergency(rest, "E_LOG_WRITE", cause, Some(business));
+            } else {
+                assert!(rest.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn output_loss_beats_transport_failure_and_no_diagnostic_is_retried() {
+    use std::io::{self, Write};
+    use std::process::ExitCode;
+    struct Closed(usize);
+    impl Write for Closed {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            self.0 += 1;
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let result = || {
+        Ok((
+            chrono_instructions::CliOutput {
+                exit_code: 2,
+                stdout: "output".into(),
+                stderr: "problem\n".into(),
+            },
+            Err(io::Error::other("lost log")),
+        ))
+    };
+    let mut out = Closed(0);
+    let mut err = Closed(0);
+    assert_eq!(
+        cli::deliver(result(), &mut out, &mut err),
+        ExitCode::from(1)
+    );
+    assert_eq!((out.0, err.0), (1, 0));
+    let mut bytes = Vec::new();
+    assert_eq!(
+        cli::deliver(result(), &mut bytes, &mut err),
+        ExitCode::from(1)
+    );
+    assert_eq!(bytes, b"output");
+    assert_eq!(err.0, 1);
+    let failed = Err(command_log::StartError::Transport(io::Error::other(
+        "startup",
+    )));
+    assert_eq!(cli::deliver(failed, &mut out, &mut err), ExitCode::from(2));
+    assert_eq!((out.0, err.0), (1, 2));
+}
+
+#[test]
+fn rejected_options_never_start_a_partial_generation() {
+    let host = Host::new();
+    let before = host.snapshot();
+    let root = host.root.to_str().unwrap();
+    for words in [
+        vec!["init", "--host-root", root, "--host-root", root],
+        vec![
+            "init",
+            "--locale",
+            "en",
+            "--host-root",
+            root,
+            "--locale",
+            "en",
+        ],
+        vec!["init", "--host-root", root, "--locale", ""],
+        vec!["init", "--host-root", root, "--locale"],
+        vec!["generate", "--host-root", root, "--locale", "en"],
+        vec!["other", "--host-root", root],
+    ] {
+        let args = words.iter().map(OsString::from).collect::<Vec<_>>();
+        let output = dispatch(&args);
+        assert_eq!(output.exit_code, 2, "{words:?}");
+        assert!(output.stderr.starts_with("E_USAGE:") && output.stdout.is_empty());
+        assert_eq!(host.snapshot(), before);
     }
 }

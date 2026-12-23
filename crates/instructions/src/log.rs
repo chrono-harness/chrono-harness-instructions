@@ -5,6 +5,9 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+/// The logging owner either reported the startup failure or left it to the caller.
+pub(crate) enum StartupError<E> { Reported, Transport(E) }
+
 /// The first complete --host-root pair wins. A trailing flag has no value.
 pub(crate) fn host_value<'a, T, F: Fn(&'a T) -> bool>(
     args: &'a [T], flag: F,
@@ -200,10 +203,7 @@ mod native {
 
     use serde_json::json;
 
-    pub(crate) enum StartError {
-        Reported,
-        Transport(io::Error),
-    }
+    pub(crate) type StartError = super::StartupError<io::Error>;
 
     impl From<io::Error> for StartError {
         // verus-boundary 2d4748d3f9eaad4cf7d27fcdb31a1bd3ca93bb60a024f0a853df44f8abf2bc02 Convert io::Error into a transport diagnostic.
@@ -212,7 +212,7 @@ mod native {
         }
     }
 
-    type Completed = (CliOutput, io::Result<u8>);
+    pub(crate) type Completed = (CliOutput, io::Result<u8>);
 
     // verus-boundary 76f22aa83c30c24b4eca5f7f679a84c74233b10eeb63102dd6b30ccb9fe53260 Supply OS flag comparisons and borrow the path selected by host_value.
     pub(crate) fn host(args: &[OsString]) -> &Path {
@@ -332,10 +332,10 @@ mod native {
     }
 
     /// Emergency output when the external logging process itself cannot be used.
-    // verus-boundary ca6c5661c74a7ec9192f6100c5e7e15d3e6f9781d67fd1921779a167a08ca38e Write a Serde diagnostic to the emergency stderr stream.
-    pub(crate) fn diagnostic(code: &str, message: &str, exit: Option<u8>) {
+    // verus-boundary dfea39de4df95f0b3e15640869998acd600fad130cd8dfe029338b9c80993629 Write a Serde diagnostic to the emergency stderr stream.
+    pub(crate) fn diagnostic(mut sink: impl Write, code: &str, message: &str, exit: Option<u8>) {
         let row = json!({"schema":"chrono-log/v1","producer":"chrono-instructions","event":"runtime.logging_failed",
         "error":{"error":{"code":code,"message":message,"context":{"operation_exit_code":exit}}}});
-        let _ = writeln!(io::stderr().lock(), "{row}");
+        let _ = writeln!(sink, "{row}");
     }
 }
