@@ -5,6 +5,22 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn a_root_between_two_extras_does_not_change_their_order(
+    first: &policy::catalog::Output, guide: &policy::catalog::Output, last: &policy::catalog::Output,
+)
+    requires first.format is Markdown, guide.format is RootGuide, last.format is Skill,
+{
+    let mut block = None;
+    let mut extra = Vec::new();
+    first.collect_rendered(vec![1u8], &mut block, &mut extra);
+    guide.collect_rendered(vec![2u8], &mut block, &mut extra);
+    last.collect_rendered(vec![3u8], &mut block, &mut extra);
+    assert(block matches Some(bytes) && bytes@ == seq![2u8]);
+    assert(extra.len() == 2);
+    assert(extra@[0].0 == first && extra@[0].1@ == seq![1u8]);
+    assert(extra@[1].0 == last && extra@[1].1@ == seq![3u8]);
+}
+
 fn stop_at_the_first_rejected_row() {
     use policy::catalog::{in_order, prefix};
     let rows = [8u8, 7u8, 6u8];
@@ -1051,6 +1067,126 @@ fn output_and_input_links_and_linked_ancestors_never_publish() {
         let before = host.snapshot();
         assert!(generate(&host.root).is_err(), "{kind}");
         assert_eq!(host.snapshot(), before);
+    }
+}
+
+#[test]
+fn root_and_owned_outputs_have_stable_order_even_with_a_middle_root() {
+    let host = fixture();
+    let root = fs::canonicalize(&host.root).unwrap();
+    let mut m = value(&host, MANIFEST);
+    add_skill(&mut m);
+    m["outputs"].as_array_mut().unwrap().swap(0, 1);
+    put(&host, MANIFEST, &m);
+    let doc = "docs/nested/guide.md";
+    let skill = "skills/repair/SKILL.md";
+    host.write(doc, "owner A");
+    host.write(skill, "owner B");
+    fails_unchanged(&host, "output doc (docs/nested/guide.md)");
+    fs::remove_file(root.join(doc)).unwrap();
+    fails_unchanged(&host, "output skill (skills/repair/SKILL.md)");
+    fs::remove_file(root.join(skill)).unwrap();
+    let before = host.snapshot();
+    let error = test_support::generate_with_failure(&root, 2, None).unwrap_err();
+    let earlier = [root.join(doc), root.join("CLAUDE.md")];
+    assert_eq!(
+        error,
+        format!(
+            "{}: injected publication failure; published={earlier:?}; unrestored=[]",
+            root.join(skill).display()
+        )
+    );
+    assert_eq!(host.snapshot(), before);
+    assert_eq!(
+        generate(&root).unwrap(),
+        [root.join("CLAUDE.md"), root.join(doc), root.join(skill)]
+    );
+    m["outputs"][0]["title"] = json!("Doc");
+    m["outputs"][2]["title"] = json!("Skill");
+    put(&host, MANIFEST, &m);
+    assert_eq!(generate(&root).unwrap(), [root.join(doc), root.join(skill)]);
+    assert!(generate(&root).unwrap().is_empty());
+}
+
+#[test]
+fn new_registration_is_last_and_never_published_after_an_earlier_failure() {
+    let host = Host::new();
+    let root = fs::canonicalize(&host.root).unwrap();
+    let before = host.snapshot();
+    let error =
+        test_support::init_with_failure(&root, &host.method, &host.context, 5, None).unwrap_err();
+    assert!(
+        error.starts_with(&format!(
+            "{}: injected publication failure",
+            root.join(MANIFEST).display()
+        )),
+        "{error}"
+    );
+    assert_eq!(host.snapshot(), before);
+    let paths = [CATALOG, CONTEXT, METHOD, "CLAUDE.md", "AGENTS.md", MANIFEST];
+    assert_eq!(host.init().unwrap(), paths.map(|path| root.join(path)));
+}
+
+#[test]
+fn registration_and_unchanged_destinations_are_rechecked_before_and_after_writing() {
+    thread_local! {
+        static EDIT: std::cell::RefCell<Option<(&'static str, Vec<PathBuf>)>> = const { std::cell::RefCell::new(None) };
+    }
+    fn edit(point: &str) {
+        EDIT.with_borrow_mut(|pending| {
+            if let Some((when, paths)) = pending.as_ref() {
+                if *when == point {
+                    for path in paths {
+                        if path.is_symlink() {
+                            fs::remove_file(path).unwrap();
+                        }
+                        fs::write(path, b"independent edit").unwrap();
+                    }
+                    pending.take();
+                }
+            }
+        });
+    }
+
+    for when in ["prepared", "published-0"] {
+        for first in [MANIFEST, "AGENTS.md", "doc.md"] {
+            let host = Host::new();
+            host.init().unwrap();
+            let mut m = value(&host, MANIFEST);
+            let mut doc = m["outputs"][0].clone();
+            doc["id"] = json!("doc");
+            doc["path"] = json!("doc.md");
+            doc["format"] = json!("markdown");
+            m["outputs"].as_array_mut().unwrap().push(doc);
+            put(&host, MANIFEST, &m);
+            generate(&host.root).unwrap();
+            let guide = host.read("CLAUDE.md");
+            m["outputs"][0]["title"] = json!("New title");
+            put(&host, MANIFEST, &m);
+            let mut paths = vec![host.root.join(first), host.context.clone()];
+            if first == MANIFEST {
+                paths.push(host.root.join("doc.md"));
+            }
+            EDIT.with_borrow_mut(|pending| *pending = Some((when, paths)));
+            let error =
+                test_support::init_with_checkpoint(&host.root, &host.method, &host.context, edit)
+                    .unwrap_err();
+            assert!(EDIT.with_borrow(Option::is_none), "{error}");
+            let reason = if first == MANIFEST {
+                "registered input changed after preparation"
+            } else {
+                "unchanged destination or literal alias changed"
+            };
+            let path = fs::canonicalize(&host.root).unwrap().join(first);
+            assert!(
+                error.starts_with(&format!("{}: {reason}", path.display())),
+                "{error}"
+            );
+            assert!(error.ends_with("unrestored=[]"), "{error}");
+            assert_eq!(host.read("CLAUDE.md"), guide);
+            assert_eq!(host.read(first), b"independent edit");
+            assert_eq!(fs::read(&host.context).unwrap(), b"independent edit");
+        }
     }
 }
 

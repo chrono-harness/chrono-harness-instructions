@@ -24,6 +24,88 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn a_later_error_cannot_replace_the_first_rejected_output() {
+    use policy::transaction::{map_rows, mapped, rejected};
+    let rows = vec![5u8, 9u8, 2u8];
+    let read = |i: usize, x: u8| -> (r: Result<u8,u8>)
+        ensures r == if i == 0 { Ok(x) } else { Err(x) },
+    { if i == 0 { Ok(x) } else { Err(x) } };
+    let result = map_rows(rows, read);
+    assert forall|prefix: Seq<u8>| #[trigger] mapped(rows@, &read, prefix) implies
+        prefix.len() <= 1 by {
+        assert forall|j:int| 0 <= j < prefix.len() implies #[trigger] prefix[j] == rows@[j] && j == 0 by {
+            assert(read.ensures((j as usize, rows@[j]), Ok::<u8,u8>(prefix[j])));
+        }
+        if prefix.len() > 1 { assert(prefix[1] == rows@[1]); }
+    }
+    assert forall|e: u8| #[trigger] rejected(rows@, &read, e) implies e == 9u8 by {}
+    assert(result == Err::<Vec<u8>,u8>(9u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn registration_follows_all_changes_and_is_not_reencoded_for_an_existing_host() {
+    use policy::transaction::finish_changes;
+    let fresh = finish_changes(vec![1u8, 2u8], vec![3u8, 4u8], true,
+        || -> (r: Result<u8,u8>) ensures r == Ok::<u8,u8>(5u8), { Ok(5) });
+    assert(fresh matches Ok(all) && all@ == seq![1u8, 2u8, 3u8, 4u8, 5u8]);
+    let kept = finish_changes(vec![1u8], vec![3u8], false, || Err::<u8,u8>(7));
+    assert(kept matches Ok(all) && all@ == seq![1u8, 3u8]);
+}
+
+#[cfg(verus_keep_ghost)]
+fn skipping_an_unchanged_guide_never_skips_the_alias_or_reorders_writes(
+    guide: policy::transaction::FileChange<u8>, extra: policy::transaction::FileChange<u8>,
+)
+    requires policy::transaction::same_bytes(guide), policy::transaction::same_bytes(extra),
+{
+    use policy::transaction::{FileChange, partition, selected_changes};
+    let link = FileChange::alias(1u8, None, false).unwrap();
+    let doc = FileChange::new(2u8, None, Vec::new());
+    let (writes, kept) = partition(vec![guide,link,extra,doc]);
+    proof { reveal_with_fuel(selected_changes, 5); }
+    assert(writes@ =~= seq![link, doc]);
+    assert(kept@ =~= seq![guide, extra]);
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_retained_destination_fails_before_the_alias() {
+    use policy::transaction::*;
+    let read = |_: usize, v: u8| -> (r: Result<u8,u8>) ensures r == Ok::<u8,u8>(v), { Ok(v) };
+    let keep = |_: usize, v: u8| -> (r: Result<u8,u8>) ensures r == Err::<u8,u8>(v), { Err(v) };
+    let input = vec![1u8];
+    let kept = vec![2u8];
+    let result = bind_groups(input, kept, true, read, keep,
+        || -> (r: Result<u8,u8>) ensures r == Err::<u8,u8>(3u8), { Err(3) });
+    assert forall|a: Seq<u8>| #[trigger] mapped(kept@, &keep, a) implies a.len() == 0 by {
+        assert forall|j:int| 0 <= j < a.len() implies #[trigger] kept@[j] != 2u8 by {
+            assert(keep.ensures((j as usize, kept@[j]), Ok::<u8,u8>(a[j])));
+        }
+        assert(kept@[0] == 2u8);
+    }
+    assert forall|e: u8| !#[trigger] rejected(input@, &read, e) by {}
+    assert forall|e: u8| #[trigger] rejected(kept@, &keep, e) implies e == 2u8 by {}
+    assert(result == Err::<(Vec<u8>,Vec<u8>,Option<u8>),u8>(2u8));
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_registered_input_fails_before_the_retained_and_external_groups() {
+    use policy::transaction::*;
+    let check = |_: bool, _: usize, row: &u8| -> (r: Result<(),u8>)
+        ensures r == Err::<(),u8>(*row), { Err(*row) };
+    let inputs = [1u8];
+    let result = recheck(&inputs, &[2u8], &[3u8], check, check);
+    assert(!installed_prefix(&inputs, false, &check, 1)) by {
+        if installed_prefix(&inputs, false, &check, 1) {
+            assert forall|j:int| 0 <= j < 1 implies #[trigger] inputs@[j] != 1u8 by {
+                assert(check.ensures((false, j as usize, &inputs@[j]), Ok::<(),u8>(())));
+            }
+            assert(inputs@[0] == 1u8);
+        }
+    }
+    assert(result == Err::<(),u8>(1u8));
+}
+
+#[cfg(verus_keep_ghost)]
 fn replacing_a_regular_guide_with_an_alias_needs_the_original_bytes(before: policy::transaction::Snapshot)
     requires before.bytes@.len() > 0,
 {

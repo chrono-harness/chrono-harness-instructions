@@ -513,7 +513,7 @@ fn trace_from(
 
 /// Publish a materialized guide while preserving host text and the literal root alias.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6f1ed26d267926edcd13eb36e85afbda0e3a915788e47a7bd13710c103d7d76e Supply the captured selection digest to sync_inputs and bind its maps with the real guide paths and alias.
+// verus-boundary af4b46ad60fd5a052d8cb5f5b7667fb9ee1aa56704fb0bb3439ac3a875b2c135 Supply the captured selection digest to sync_inputs and bind its maps with the real guide paths and alias.
 pub(super) fn sync(
     host: &Path,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -539,14 +539,7 @@ pub(super) fn sync(
                 .as_ref()
                 .map(|snapshot| transaction::sha256(&snapshot.bytes)),
         );
-        let bindings = transaction::bind_inputs(
-            root,
-            observed,
-            absent,
-            changes.iter().filter(|change| change.unchanged()).collect(),
-            alias,
-        )?;
-        changes.retain(|change| !change.unchanged());
+        let (changes, bindings) = transaction::bind_inputs(root, observed, absent, changes, alias)?;
         Ok((changes, vec![], bindings))
     })
 }

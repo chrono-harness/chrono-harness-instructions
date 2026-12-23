@@ -1473,6 +1473,20 @@ pub(crate) open spec fn titled(title: Option<String>, body: Seq<u8>) -> Seq<u8> 
 }
 
 impl Output {
+    /// Validation has admitted one root. Keep the other rows in declaration order.
+    pub(crate) fn collect_rendered<'a>(&'a self, body: Vec<u8>, root: &mut Option<Vec<u8>>,
+        extras: &mut Vec<(&'a Output, Vec<u8>)>)
+        ensures match self.format {
+            Format::RootGuide => *final(root) == Some(body) && final(extras)@ == old(extras)@,
+            _ => *final(root) == *old(root) && final(extras)@ == old(extras)@.push((self,body)),
+        },
+    {
+        match self.format {
+            Format::RootGuide => *root = Some(body),
+            _ => extras.push((self,body)),
+        }
+    }
+
     /// Append directly to either envelope without normalizing the supplied body.
     pub(crate) fn title_body(&self, out: &mut Vec<u8>, body: &str)
         ensures final(out)@ == old(out)@ + titled(self.title, encode_utf8(body@)),
