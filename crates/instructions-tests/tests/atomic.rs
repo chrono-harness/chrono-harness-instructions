@@ -1,16 +1,94 @@
+#[cfg(verus_keep_ghost)]
+use super::policy;
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn all_file_paths_include_later_translations(catalog: &policy::catalog::Catalog)
+    requires vstd::laws_cmp::obeys_cmp::<&String>(), catalog.atoms.len() == 1,
+        catalog.atoms@[0].variants.len() == 3,
+        catalog.atoms@[0].variants@[0].source is Inline,
+        catalog.atoms@[0].variants@[1].source is File,
+        catalog.atoms@[0].variants@[2].source == catalog.atoms@[0].variants@[1].source,
+{
+    use policy::catalog::{Content, declared, variant_paths};
+    let paths = catalog.file_inputs();
+    proof {
+        reveal_with_fuel(declared, 2);
+        reveal_with_fuel(variant_paths, 4);
+        let variants = catalog.atoms@[0].variants@;
+        if let Content::File { path } = variants[1].source {
+            assert(variant_paths(variants, 3, Set::empty()) =~= set![path@]);
+            assert(paths.deep_view() =~= set![path@]);
+        }
+    }
+}
+
+fn fresh_method_replaces_roots_and_discards_layout_and_title(
+    mut output: policy::catalog::Output, locale: &str,
+) {
+    let ghost original = output;
+    output.bind_locale(locale, false);
+    assert(output.roots == original.roots && output.layout == original.layout);
+    assert(original.locale@ != locale@ ==> output.title.is_none());
+    output.bind_locale(locale, true);
+    assert(output.roots.len() == 1 && output.roots@[0]@ == "legacy.method"@);
+    assert(output.locale@ == locale@ && output.title.is_none() && output.layout.is_none());
+}
+
+fn matching_locale_uses_the_first_equal_row(rows: &[policy::catalog::Variant], requested: &str)
+    requires rows.len() == 3, rows@[0].locale@ != requested@,
+        rows@[1].locale@ == requested@, rows@[2].locale@ == requested@,
+{
+    use policy::catalog::{CatalogKey, named};
+    let result = named(rows, requested);
+    assert(rows@[1].name() == requested@);
+    assert(result == Some(&rows@[1]));
+}
+
+fn a_missing_first_translation_stops_body_resolution(first: &policy::catalog::Atom,
+    next: &policy::catalog::Atom, locale: &str)
+    requires first.variants.len() == 0,
+{
+    use policy::catalog::{BodyError, resolve_bodies, rendered, row_result};
+    let order = [first, next];
+    let read = |_: &String| -> (r: Result<&str, String>) ensures r is Ok, { Ok("file") };
+    let check = |_: &str| -> (r: Result<(), String>) ensures r is Ok, { Ok(()) };
+    let result = resolve_bodies(&order, locale, read, check);
+    proof { reveal_with_fuel(rendered, 3); }
+    assert(order@ == seq![first, next]);
+    assert forall|text: &str| !#[trigger] row_result(first, locale@, &read, &check, Ok(text)) by {}
+    assert forall|prefix: Seq<policy::catalog::Body>|
+        !#[trigger] rendered(order@, locale@, &read, &check, 1, prefix) by {}
+    assert forall|prefix: Seq<policy::catalog::Body>|
+        !#[trigger] rendered(order@, locale@, &read, &check, 2, prefix) by {}
+    assert forall|e: BodyError| #[trigger] row_result(first, locale@, &read, &check, Err(e))
+        implies e == BodyError::Missing(&first.id) by {}
+    assert(result == Err::<Vec<policy::catalog::Body>, BodyError>(BodyError::Missing(&first.id)));
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
 use super::*;
+#[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
+#[cfg(not(verus_keep_ghost))]
 const CATALOG: &str = ".chrono-harness/instructions/catalog.json";
 
+#[cfg(not(verus_keep_ghost))]
 fn value(host: &Host, path: &str) -> Value {
     serde_json::from_slice(&host.read(path)).unwrap()
 }
+#[cfg(not(verus_keep_ghost))]
 fn put(host: &Host, path: &str, v: &Value) {
     host.write(path, serde_json::to_vec_pretty(v).unwrap());
 }
+#[cfg(not(verus_keep_ghost))]
 fn atom(id: &str, requires: &[&str], text: &str) -> Value {
     json!({"id":id,"requires":requires,"variants":[{"locale":"en","source":{"type":"inline","text":text}}]})
 }
+#[cfg(not(verus_keep_ghost))]
 fn fixture() -> Host {
     let host = Host::new();
     let result = cli_init(&host, None, None);
@@ -61,6 +139,7 @@ fn selected_missing_translation_fails_before_any_output_write() {
     assert_eq!(host.snapshot(), before);
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn fails_unchanged(host: &Host, expected: &str) {
     let before = host.snapshot();
     let err = generate(&host.root).unwrap_err();
@@ -68,6 +147,7 @@ fn fails_unchanged(host: &Host, expected: &str) {
     assert_eq!(host.snapshot(), before, "{err}");
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn layout_fixture() -> Host {
     let host = fixture();
     let mut cat = value(&host, CATALOG);
@@ -443,6 +523,122 @@ fn explicit_third_locale_uses_its_own_frame_notice_and_exact_variants() {
 }
 
 #[test]
+fn every_declared_file_precedes_translation_and_layout_errors() {
+    let host = layout_fixture();
+    let mut cat = value(&host, CATALOG);
+    let late = ".chrono-harness/rules/late.md";
+    // The second variant is not selected by either output, but is still an input.
+    cat["atoms"][3]["variants"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "locale":"zh-CN","source":{"type":"file","path":late}
+        }));
+    for i in [0, 1] {
+        cat["atoms"][i]["variants"][0]["locale"] = json!("zh-CN");
+    }
+    cat["layouts"][0]["sections"][0]["titles"][0]["locale"] = json!("und");
+    put(&host, CATALOG, &cat);
+    fails_unchanged(&host, "late.md: registered source is missing");
+    host.write(late, [0xff]);
+    fails_unchanged(&host, "late.md: expected UTF-8");
+    host.write(late, "not the selected translation");
+    for (i, id) in [(0, "base"), (1, "left")] {
+        fails_unchanged(
+            &host,
+            &format!("output root: atom {id} missing selected locale en"),
+        );
+        cat["atoms"][i]["variants"][0]["locale"] = json!("en");
+        put(&host, CATALOG, &cat);
+    }
+    fails_unchanged(
+        &host,
+        "output doc layout guide section 1: missing selected locale en",
+    );
+    cat["layouts"][0]["sections"][0]["titles"][0]["locale"] = json!("en");
+    put(&host, CATALOG, &cat);
+    generate(&host.root).unwrap();
+    assert!(
+        String::from_utf8(host.read("docs/nested/guide.md"))
+            .unwrap()
+            .contains("Decide\n\ntop\n\nright")
+    );
+}
+
+#[test]
+fn methodology_reuse_requires_one_dependency_free_file_in_the_bound_language() {
+    let host = Host::new();
+    let mut args = vec![
+        "init".into(),
+        "--host-root".into(),
+        host.root.clone().into_os_string(),
+        "--methodology".into(),
+        host.method.clone().into_os_string(),
+        "--locale".into(),
+        "missing".into(),
+    ];
+    let failed = dispatch(&args);
+    assert_eq!(failed.exit_code, 1);
+    assert!(failed.stderr.contains("unregistered locale missing"));
+    assert!(host.snapshot().is_empty());
+    args[6] = "en".into();
+    assert_eq!(dispatch(&args).exit_code, 0);
+    let before = value(&host, CATALOG);
+    assert_eq!(
+        before["atoms"],
+        json!([{"id":"legacy.method","requires":[],"variants":[
+        {"locale":"en","source":{"type":"file","path":METHOD}}]}])
+    );
+    assert!(before.get("layouts").is_none());
+    let mut m = value(&host, MANIFEST);
+    assert_eq!(
+        m["outputs"][0],
+        json!({"id":"root","format":"root-guide","path":"CLAUDE.md","locale":"en","roots":["legacy.method"]})
+    );
+    let mut cat = before;
+    let other = ".chrono-harness/rules/other.md";
+    host.write(other, "other language");
+    cat["atoms"][0]["variants"].as_array_mut().unwrap().insert(
+        0,
+        json!({
+            "locale":"zh-CN","source":{"type":"file","path":other}
+        }),
+    );
+    cat["atoms"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, atom("extra", &[], "extra"));
+    put(&host, CATALOG, &cat);
+    let unchanged = host.snapshot();
+    assert_eq!(dispatch(&args).exit_code, 0);
+    assert_eq!(host.snapshot(), unchanged);
+    for change in ["multiple", "dependency", "inline", "other-language"] {
+        let mut changed = cat.clone();
+        m["outputs"][0]["roots"] = json!(["legacy.method"]);
+        match change {
+            "multiple" => m["outputs"][0]["roots"] = json!(["legacy.method", "extra"]),
+            "dependency" => changed["atoms"][1]["requires"] = json!(["extra"]),
+            "inline" => {
+                changed["atoms"][1]["variants"][1]["source"] =
+                    json!({"type":"inline","text":fs::read_to_string(&host.method).unwrap()})
+            }
+            _ => m["outputs"][0]["locale"] = json!("zh-CN"),
+        }
+        put(&host, MANIFEST, &m);
+        put(&host, CATALOG, &changed);
+        let snapshot = host.snapshot();
+        let result = dispatch(&args[..5]);
+        assert_eq!(result.exit_code, 1, "{change}");
+        assert!(
+            result.stderr.contains("init inputs differ"),
+            "{change}: {}",
+            result.stderr
+        );
+        assert_eq!(host.snapshot(), snapshot);
+    }
+}
+
+#[test]
 fn file_variants_are_exact_shared_explicit_inputs_even_when_unselected() {
     let host = fixture();
     let mut cat = value(&host, CATALOG);
@@ -469,6 +665,7 @@ fn file_variants_are_exact_shared_explicit_inputs_even_when_unselected() {
     fails_unchanged(&host, "expected UTF-8");
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn add_skill(m: &mut Value) {
     m["outputs"].as_array_mut().unwrap().push(json!({"id":"skill","path":"skills/repair/SKILL.md","format":"skill","locale":"en","roots":["left"],"skill":{"name":"repair","description":"Use when a failure repeats: inspect \"actual evidence\" and C:\\logs."}}));
 }
@@ -832,6 +1029,7 @@ fn unicode_casefold_aliases_in_prospective_mac_directories_fail_before_writes() 
 }
 
 #[cfg(target_os = "macos")]
+#[cfg(not(verus_keep_ghost))]
 fn rejects_prospective_unicode_casefold_aliases(first: &str, second: &str) {
     use std::os::unix::fs::MetadataExt;
 
