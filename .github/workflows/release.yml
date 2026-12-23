@@ -146,7 +146,7 @@ jobs:
     if: needs.publish.result == 'success' && needs.source.outputs.mode == 'stable'
     permissions:
       contents: write
-    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@329a5bd879dca88884f9f94c9f00b9703ce0514a
+    uses: chrono-harness/chrono-harness-copier/.github/workflows/publish-component-action.yml@dc033eb90a0ec49c14f00bbb6d36da3021a8b6e6
     with:
       binary: chrono-instructions
       tag: ${{ needs.source.outputs.tag }}
