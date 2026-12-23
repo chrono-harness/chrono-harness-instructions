@@ -1226,9 +1226,11 @@ fn replacement_and_rollback_preserve_regular_file_permissions() {
 
 #[test]
 fn cli_localizes_guidance_without_translating_data_or_changing_status() {
-    let call = |words: &[&str], locale| {
+    let call = |words: &[&str], locale: &str| {
         let args = words.iter().map(OsString::from).collect::<Vec<_>>();
-        test_support::dispatch_in(&args, locale)
+        test_support::dispatch_in(&args, Some(locale.as_ref()), |_| {
+            panic!("unexpected download")
+        })
     };
     for (locale, heading, hint) in [
         ("en", "Usage:", "Check the command"),
@@ -2182,6 +2184,177 @@ fn live_rule_selection_follows_upstream_and_preserves_local_work() {
 }
 
 #[test]
+fn rules_trace_and_sync_use_the_selected_channel_and_only_successful_stdout() {
+    use std::ffi::OsStr;
+    use std::os::unix::{ffi::OsStrExt, process::ExitStatusExt};
+    use std::process::{ExitStatus, Output};
+    let host = Host::new();
+    host.write("CLAUDE.md", "local\n");
+    let before = host.snapshot();
+    let root = host.root.as_os_str();
+    let rules = [OsString::from("rules"), "--host-root".into(), root.into()];
+    let mut trace = rules.to_vec();
+    trace.push("--trace".into());
+    let sync = [
+        OsString::from("sync-rules"),
+        "--host-root".into(),
+        root.into(),
+    ];
+    let feed = br#"{"schema":"chrono-agent-rules/v1","notice":"note","rules":[{"id":"one","text":" body "}]}"#;
+    for (locale, expected, name) in [
+        (None, "zh-CN", "rules.json"),
+        (Some(OsStr::new("zh-CN")), "zh-CN", "rules.json"),
+        (Some(OsStr::new("en")), "en", "rules.en.json"),
+    ] {
+        let url = format!(
+            "https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/published-rules/{name}"
+        );
+        for args in [rules.as_slice(), trace.as_slice(), sync.as_slice()] {
+            for code in [-1, 9, 28, 0] {
+                let unchanged = host.snapshot();
+                let mut called = false;
+                let result = test_support::dispatch_in(args, locale, |command| {
+                    called = true;
+                    assert_eq!(command.get_program(), "curl");
+                    assert_eq!(
+                        command.get_args().collect::<Vec<_>>(),
+                        [
+                            "-q",
+                            "--fail",
+                            "--silent",
+                            "--show-error",
+                            "--location",
+                            "--proto",
+                            "=https",
+                            "--proto-redir",
+                            "=https",
+                            "--max-time",
+                            "30",
+                            "--max-filesize",
+                            "4194304",
+                            url.as_str()
+                        ]
+                    );
+                    if code == -1 {
+                        return Err(std::io::Error::other("spawn failed"));
+                    }
+                    Ok(Output {
+                        status: ExitStatus::from_raw(code << 8),
+                        stdout: feed.to_vec(),
+                        stderr: b"  upstream error\n".to_vec(),
+                    })
+                });
+                assert!(called);
+                if args != sync || code != 0 {
+                    assert_eq!(host.snapshot(), unchanged);
+                }
+                if code != 0 {
+                    assert_eq!(result.exit_code, 1);
+                    assert!(result.stdout.is_empty());
+                    let expected_error = if code == -1 {
+                        "fetch upstream rules: spawn failed".to_string()
+                    } else {
+                        format!("fetch upstream rules (exit status: {code}): upstream error")
+                    };
+                    assert!(
+                        result.stderr.ends_with(&format!("{expected_error}\n")),
+                        "{}",
+                        result.stderr
+                    );
+                } else {
+                    assert_eq!(result.exit_code, 0, "{}", result.stderr);
+                    assert!(result.stderr.is_empty());
+                    if args == rules {
+                        assert_eq!(result.stdout, "note\n\n## one\n\n body \n");
+                    } else if args == trace {
+                        let value: serde_json::Value =
+                            serde_json::from_str(&result.stdout).unwrap();
+                        assert_eq!(value["source"]["locale"], expected);
+                        assert_eq!(value["source"]["url"], url);
+                        assert_eq!(value["use"], "unknown");
+                    } else {
+                        assert!(result.stdout.is_empty());
+                        let guide = fs::read_to_string(host.root.join("CLAUDE.md")).unwrap();
+                        assert!(guide.contains("note\n\n## one\n\n body \n"));
+                    }
+                }
+            }
+        }
+    }
+    let installed = host.snapshot();
+    assert_ne!(installed, before);
+    for bad in [OsStr::new("fr"), OsStr::from_bytes(&[255])] {
+        for args in [rules.as_slice(), trace.as_slice(), sync.as_slice()] {
+            let result =
+                test_support::dispatch_in(args, Some(bad), |_| panic!("invalid locale requested"));
+            assert_eq!(result.exit_code, 1);
+            assert!(
+                result
+                    .stderr
+                    .contains("CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN")
+            );
+            assert_eq!(host.snapshot(), installed);
+        }
+    }
+    host.write(".chrono-harness/rules.json", r#"{"mode":"off"}"#);
+    let off =
+        test_support::dispatch_in(&rules, Some(OsStr::new("fr")), |_| panic!("disabled feed"));
+    assert_eq!(off.exit_code, 0);
+    assert!(off.stdout.is_empty());
+}
+
+#[test]
+fn an_invalid_excluded_row_stops_read_trace_and_sync_at_the_first_error() {
+    use test_support::{read_rules, sync_rules, trace_rules};
+    let host = Host::new();
+    host.write(
+        ".chrono-harness/rules.json",
+        r#"{"mode":"only","include":["keep"]}"#,
+    );
+    host.write("CLAUDE.md", b"host\n");
+    let before = host.snapshot();
+    for (schema, first, second, error) in [
+        (
+            "unsupported",
+            "skip",
+            "again",
+            "unsupported rules schema: unsupported",
+        ),
+        (
+            "chrono-agent-rules/v1",
+            "skip",
+            "again",
+            "empty or duplicate upstream rule: skip",
+        ),
+        (
+            "chrono-agent-rules/v1",
+            "different",
+            "\u{2003}\r\n",
+            "empty or duplicate upstream rule: different",
+        ),
+        (
+            "chrono-agent-rules/v1",
+            "",
+            "new",
+            "empty or duplicate upstream rule: ",
+        ),
+    ] {
+        let load = || {
+            Ok(serde_json::to_vec(&serde_json::json!({
+                "schema":schema, "notice":"notice",
+                "rules":[{"id":"skip","text":"first"}, {"id":"keep","text":"selected"},
+                    {"id":first,"text":second}, {"id":"later","text":"  "}]
+            }))
+            .unwrap())
+        };
+        assert_eq!(read_rules(&host.root, load).unwrap_err(), error);
+        assert_eq!(trace_rules(&host.root, load).unwrap_err(), error);
+        assert_eq!(sync_rules(&host.root, load).unwrap_err(), error);
+        assert_eq!(host.snapshot(), before);
+    }
+}
+
+#[test]
 fn embedded_trace_binds_the_installed_catalog_without_rewriting_the_guide() {
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
@@ -2628,6 +2801,11 @@ fn guide_and_feed_share_the_exact_resolved_projection() {
     assert_eq!(
         publish(&catalog, &manifest).unwrap_err(),
         "empty or duplicate upstream rule: empty"
+    );
+    catalog["atoms"][1]["variants"][0]["source"]["text"] = json!("\u{2003}");
+    assert_eq!(
+        publish(&catalog, &manifest).unwrap_err(),
+        "empty or duplicate upstream rule: left"
     );
 }
 

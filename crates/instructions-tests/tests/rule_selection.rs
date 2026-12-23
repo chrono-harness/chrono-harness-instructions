@@ -150,6 +150,50 @@ fn both_regular_guides_require_comparison_and_only_a_missing_link_is_staged(a: u
 }
 
 #[cfg(verus_keep_ghost)]
+fn feed_delivery_uses_first_match_and_never_accepts_failed_stdout() {
+    use policy::inherit::{feed_locale, first, response};
+    let rows = [false, true, true];
+    let identity = |x: &bool| -> (v: bool) ensures v == *x, { *x };
+    let hit = first(&rows, identity);
+    let none = first(&rows, |_: &bool| -> (v: bool) ensures !v, { false });
+    assert(hit == Some(1usize)) by {
+        if hit.is_none() || hit.unwrap() > 1 {
+            assert(identity.ensures((&rows@[1],), false));
+        }
+    }
+    assert(none == None);
+    let default = feed_locale(None);
+    let english = feed_locale(Some(Some("en")));
+    let invalid = feed_locale(Some(None));
+    assert(default matches Some((_, f)) && f@ == "rules.json"@);
+    assert(english matches Some((_, f)) && f@ == "rules.en.json"@);
+    assert(invalid.is_none());
+    let bad = response(false, 42u8, || -> (e: u8) ensures e == 9, { 9u8 });
+    let ok = response(true, 42u8, || 9u8);
+    assert(bad == Err::<u8,u8>(9) && ok == Ok::<u8,u8>(42));
+}
+
+#[cfg(verus_keep_ghost)]
+fn even_an_omitted_row_cannot_repeat(id: &String)
+    requires vstd::laws_cmp::obeys_cmp::<&String>(), encode_utf8(id@).len() > 0,
+{
+    use policy::inherit::{Input, admit, invalid};
+    let text = [97u8];
+    let rows = [Input { id, trimmed: &text, listed: None },
+                Input { id, trimmed: &text, listed: None }];
+    let result = admit(&policy::Mode::Only, &rows);
+    assert(rows@.take(0).map(|_, r: Input| r.id@) =~= Seq::<Seq<char>>::empty());
+    assert(rows@.take(1).map(|_, r: Input| r.id@) =~= seq![id@]);
+    assert(seq![id@][0] == id@);
+    assert(seq![id@].contains(id@));
+    assert(seq![id@].to_set().contains(id@));
+    assert(!invalid(rows@, 0));
+    assert(invalid(rows@, 1));
+    if let Ok(flags) = &result { assert(flags@[1] == false); }
+    assert(result == Err::<Vec<bool>,usize>(1));
+}
+
+#[cfg(verus_keep_ghost)]
 fn only_missing_selection_defaults_to_all() {
     use policy::inherit::{Selection, host_directory, optional, subscriber};
     let invalid_host = host_directory(false);

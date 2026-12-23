@@ -29,20 +29,31 @@ pub(crate) fn guide_trace(length: Option<usize>, span: Option<(usize, usize)>, u
     (if unchanged { "current" } else { "stale" }, ranges)
 }
 
-pub fn feed_locale(value: Option<&str>) -> (out: Option<(&'static str, &'static str)>)
+/// Missing defaults to Chinese. A present, non-UTF-8 OS value is invalid.
+pub fn feed_locale(value: Option<Option<&str>>) -> (out: Option<(&'static str, &'static str)>)
     ensures match out {
         Some((language, file)) =>
-            ((value matches Some(v) && v@ == "en"@) && language@ == "en"@ && file@ == "rules.en.json"@)
-            || ((value.is_none() || (value matches Some(v) && v@ == "zh-CN"@)) && language@ == "zh-CN"@ && file@ == "rules.json"@),
-        None => value matches Some(v) && v@ != "en"@ && v@ != "zh-CN"@,
+            ((value matches Some(Some(v)) && v@ == "en"@) && language@ == "en"@ && file@ == "rules.en.json"@)
+            || ((value.is_none() || (value matches Some(Some(v)) && v@ == "zh-CN"@)) && language@ == "zh-CN"@ && file@ == "rules.json"@),
+        None => value == Some(None) || (value matches Some(Some(v)) && v@ != "en"@ && v@ != "zh-CN"@),
     },
 {
     match value {
         None => Some(("zh-CN", "rules.json")),
-        Some(s) => if s == "en" { Some(("en", "rules.en.json")) }
+        Some(None) => None,
+        Some(Some(s)) => if s == "en" { Some(("en", "rules.en.json")) }
             else if s == "zh-CN" { Some(("zh-CN", "rules.json")) }
             else { None },
     }
+}
+
+pub(crate) fn response<T, E, F: FnOnce() -> E>(success: bool, stdout: T, failure: F)
+    -> (out: Result<T, E>)
+    requires !success ==> failure.requires(()),
+    ensures if success { out == Ok::<T, E>(stdout) }
+        else { out matches Err(e) && failure.ensures((), e) },
+{
+    if success { Ok(stdout) } else { Err(failure()) }
 }
 
 pub const LF: u8 = 10;
@@ -68,17 +79,24 @@ pub fn append_rule(result: &mut Vec<u8>, notice: &[u8], id: &[u8], text: &[u8])
 }
 }
 
-#[cfg(verus_keep_ghost)]
-use super::Mode;
 #[cfg(not(verus_keep_ghost))]
 use super::catalog::{self, Catalog, Manifest};
+#[cfg(verus_keep_ghost)]
+use super::{Mode, Row, row};
 #[cfg(not(verus_keep_ghost))]
-use crate::rule_selection::{self, Mode, Row};
+use crate::rule_selection::{self, Mode, Row, row};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 #[cfg(not(verus_keep_ghost))]
-use std::{fs, io, path::Path, process::Command};
+use std::{
+    ffi::OsStr,
+    fs, io,
+    path::Path,
+    process::{Command, Output},
+};
+#[cfg(verus_keep_ghost)]
+use vstd::{std_specs::btree::btree_set_inv, utf8::encode_utf8};
 
 #[cfg(not(verus_keep_ghost))]
 const CHANNEL: &str =
@@ -106,6 +124,101 @@ struct Rule {
 }
 
 verus! {
+/// First root to localize, or first rejected body in publication order.
+pub(crate) fn first<T, F: Fn(&T) -> bool>(rows: &[T], test: F) -> (out: Option<usize>)
+    requires forall|item: &T| test.requires((item,)),
+    ensures match out {
+        Some(n) => n < rows.len() && test.ensures((&rows@[n as int],), true)
+            && forall|i:int| 0 <= i < n ==> #[trigger] test.ensures((&rows@[i],), false),
+        None => forall|i:int| 0 <= i < rows.len() ==> #[trigger] test.ensures((&rows@[i],), false),
+    },
+{
+    let mut n = 0usize;
+    while n < rows.len()
+        invariant n <= rows.len(), forall|item: &T| test.requires((item,)),
+            forall|i:int| 0 <= i < n ==> #[trigger] test.ensures((&rows@[i],), false),
+        decreases rows.len() - n,
+    {
+        let hit = test(&rows[n]);
+        assert(test.ensures((&rows@[n as int],), hit));
+        if hit { return Some(n); }
+        assert forall|i:int| 0 <= i < n+1 implies #[trigger] test.ensures((&rows@[i],), false) by {
+            if i < n { assert(test.ensures((&rows@[i],), false)); }
+        }
+        n += 1;
+    }
+    None
+}
+
+/// Borrow the decoder's ID, Unicode trim result and host lookup without cloning the feed.
+pub(crate) struct Input<'a> {
+    pub id: &'a String,
+    pub trimmed: &'a [u8],
+    pub listed: Option<&'a [u8]>,
+}
+
+pub(crate) open spec fn invalid(rows: Seq<Input>, i: int) -> bool {
+    encode_utf8(rows[i].id@).len() == 0 || rows[i].trimmed@.len() == 0
+        || rows.take(i).map(|_, r: Input| r.id@).to_set().contains(rows[i].id@)
+}
+
+pub(crate) open spec fn selected(mode: &Mode, r: Input) -> bool {
+    let listed = r.listed matches Some(value) && value@ == encode_utf8(r.id@);
+    match mode { Mode::All => !listed, Mode::Only => listed, Mode::Off => false }
+}
+
+/// Validate every row, including omissions. Report the first bad index or
+/// one trace/render decision per input in the original order.
+pub(crate) fn admit(mode: &Mode, rows: &[Input]) -> (out: Result<Vec<bool>, usize>)
+    requires vstd::laws_cmp::obeys_cmp::<&String>(),
+    ensures match out {
+        Err(n) => n < rows.len() && invalid(rows@, n as int)
+            && forall|i:int| 0 <= i < n ==> !#[trigger] invalid(rows@, i),
+        Ok(flags) => flags.len() == rows.len() && forall|i:int| 0 <= i < rows.len() ==>
+            !invalid(rows@, i) && #[trigger] flags@[i] == selected(mode, rows@[i]),
+    },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    broadcast use vstd::seq_lib::group_seq_properties;
+    proof { super::catalog::string_key_equality(); }
+    let mut seen: BTreeSet<&String> = BTreeSet::new();
+    let mut flags = Vec::new();
+    let mut i = 0usize;
+    while i < rows.len()
+        invariant
+            vstd::laws_cmp::obeys_cmp::<&String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+            btree_set_inv(&seen), i <= rows.len(), flags.len() == i,
+            seen.deep_view() == rows@.take(i as int).map(|_, r: Input| r.id@).to_set(),
+            forall|j:int| 0 <= j < i ==> !#[trigger] invalid(rows@, j),
+            forall|j:int| 0 <= j < i ==> #[trigger] flags@[j] == selected(mode, rows@[j]),
+        decreases rows.len() - i,
+    {
+        let r = &rows[i];
+        let id = r.id.as_str().as_bytes();
+        let duplicate = seen.contains(&r.id);
+        assert(duplicate == seen.deep_view().contains(r.id@));
+        let previous = if duplicate { Some(id) } else { None };
+        let action = row(mode, id, r.trimmed, r.listed, previous);
+        assert((action is Invalid) == invalid(rows@, i as int));
+        let keep = match action {
+            Row::Invalid => return Err(i),
+            Row::Publish => true,
+            Row::Omit => false,
+        };
+        assert(keep == selected(mode, *r));
+        flags.push(keep);
+        seen.insert(r.id);
+        proof {
+            let prefix = rows@.take(i as int).map(|_, r: Input| r.id@);
+            let next = rows@.take(i + 1).map(|_, r: Input| r.id@);
+            assert(next =~= prefix.push(r.id@));
+            prefix.lemma_push_to_set_commute(r.id@);
+        }
+        i += 1;
+    }
+    Ok(flags)
+}
+
 #[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
 #[cfg_attr(not(verus_keep_ghost), serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields))]
 pub(crate) enum Selection {
@@ -199,21 +312,20 @@ impl Selection {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 737b1f8b896dab2f514399af067517afa0e935d03fc594abe06d6b517cf7320b Read the embedded JSON sources and apply the requested root locale.
+// verus-boundary e0a95b9f2477194115c5ebe3228fa51b2a7f6b48a3e2a56ff7e328324d286eb6 Decode embedded JSON and apply the locale at the index returned by first.
 pub(super) fn publish(locale: &str) -> Result<String, String> {
     let mut manifest: Manifest = catalog::parse(catalog::DEFAULT_MANIFEST.as_bytes())?;
     let catalog: Catalog = catalog::parse(catalog::DEFAULT_CATALOG.as_bytes())?;
-    let root = manifest
-        .outputs
-        .iter_mut()
-        .find(|output| output.format == catalog::Format::RootGuide)
-        .ok_or("missing embedded root guide")?;
-    root.locale = locale.to_owned();
+    let root = first(&manifest.outputs, |output| {
+        output.format == catalog::Format::RootGuide
+    })
+    .ok_or("missing embedded root guide")?;
+    manifest.outputs[root].locale = locale.to_owned();
     publish_catalog(&catalog, &manifest)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 786a8957c2958683156eedb098222b26b02c3de086f9f11b2c57fa6fcb797a9b Encode the validated composition through Serde after row admission.
+// verus-boundary 5741315259b4bfd3d7b58ee128e370a31c0c9facb923b79947528a37620f0ec8 Supply trimmed bodies to row and first, then serialize the validated projection.
 pub(super) fn publish_catalog(catalog: &Catalog, manifest: &Manifest) -> Result<String, String> {
     #[derive(Serialize)]
     struct Published<'a> {
@@ -226,9 +338,9 @@ pub(super) fn publish_catalog(catalog: &Catalog, manifest: &Manifest) -> Result<
     catalog.validate()?;
     let files = Default::default();
     let projection = catalog.compose(manifest.root(), &files)?;
-    for body in &projection.bodies {
-        if matches!(
-            rule_selection::row(
+    if let Some(i) = first(&projection.bodies, |body| {
+        matches!(
+            row(
                 &Mode::All,
                 body.id.as_bytes(),
                 body.text.trim().as_bytes(),
@@ -236,9 +348,12 @@ pub(super) fn publish_catalog(catalog: &Catalog, manifest: &Manifest) -> Result<
                 None
             ),
             Row::Invalid
-        ) {
-            return Err(format!("empty or duplicate upstream rule: {}", body.id));
-        }
+        )
+    }) {
+        return Err(format!(
+            "empty or duplicate upstream rule: {}",
+            projection.bodies[i].id
+        ));
     }
     let feed = Published {
         schema: SCHEMA,
@@ -260,7 +375,7 @@ pub(super) fn read(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8130014652dd0e5f2cfcf77c04a7362e882c916456c0fdb3137a4ab542f24cc8 Decode the remote JSON and use needs_feed, schema, row and append_rule to materialize UTF-8.
+// verus-boundary a34bab178f7f66ba8ed793623e882188ce3993f1efc4a90a29444dc5bb3a71d4 Supply decoded IDs, Unicode trims and host lookups to admit, then trace and render its flags.
 fn read_selected(
     selection: &Selection,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -275,29 +390,29 @@ fn read_selected(
     if !rule_selection::schema(feed.schema.as_bytes(), SCHEMA.as_bytes()) {
         return Err(format!("unsupported rules schema: {}", feed.schema));
     }
-    let mut ids = BTreeSet::new();
+    let rows = feed
+        .rules
+        .iter()
+        .map(|rule| Input {
+            id: &rule.id,
+            trimmed: rule.text.trim().as_bytes(),
+            listed: names
+                .and_then(|names| names.get(&rule.id))
+                .map(String::as_bytes),
+        })
+        .collect::<Vec<_>>();
+    let flags = admit(&mode, &rows)
+        .map_err(|i| format!("empty or duplicate upstream rule: {}", feed.rules[i].id))?;
     let mut result = Vec::new();
-    for rule in feed.rules {
-        let previous = ids.replace(rule.id.clone());
-        let listed = names.and_then(|names| names.get(&rule.id));
-        match rule_selection::row(
-            &mode,
-            rule.id.as_bytes(),
-            rule.text.trim().as_bytes(),
-            listed.map(String::as_bytes),
-            previous.as_ref().map(String::as_bytes),
-        ) {
-            Row::Invalid => return Err(format!("empty or duplicate upstream rule: {}", rule.id)),
-            Row::Omit => observe(&rule, false),
-            Row::Publish => {
-                observe(&rule, true);
-                append_rule(
-                    &mut result,
-                    feed.notice.as_bytes(),
-                    rule.id.as_bytes(),
-                    rule.text.as_bytes(),
-                )
-            }
+    for (rule, keep) in feed.rules.iter().zip(flags) {
+        observe(rule, keep);
+        if keep {
+            append_rule(
+                &mut result,
+                feed.notice.as_bytes(),
+                rule.id.as_bytes(),
+                rule.text.as_bytes(),
+            )
         }
     }
     String::from_utf8(result).map_err(|error| error.to_string())
@@ -320,22 +435,19 @@ fn inputs(root: &Path) -> Result<(Option<super::transaction::Snapshot>, Selectio
 
 /// Inspect the same projection as sync without creating a transaction or writing the guide.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8ce025b2f510ed4eee57997f3578a9911d613d6c82f1700b25bcc29afd4425f4 Bind the registered network loader to the trace reader.
+// verus-boundary eacd421df7e74b101f091b1ddba9e7a1733daf30f22b13e98cd917268443faba Bind the registered network loader to the trace reader.
 pub(super) fn trace(
     root: &Path,
+    locale: Option<&OsStr>,
     download: impl FnOnce(&str) -> Result<Vec<u8>, String>,
 ) -> Result<String, String> {
-    trace_from(root, |_, filename| {
-        let url = format!("{CHANNEL}/{filename}");
-        let bytes = download(&url)?;
-        Ok((url, bytes))
-    })
+    trace_from(root, locale, |_, filename| fetch(filename, download))
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 42c419a4bd353e20c2fbbd11b0dfcad012b4c4a93fb2c9174833bf78aec3b518 Bind the embedded JSON catalog to the trace reader.
-pub(super) fn trace_embedded(root: &Path) -> Result<String, String> {
-    trace_from(root, |locale, filename| {
+// verus-boundary 23df872ceeac774706b9d9b609b4c771491df948f4ba866d3d8aebdf6a04c977 Bind the embedded JSON catalog to the trace reader.
+pub(super) fn trace_embedded(root: &Path, locale: Option<&OsStr>) -> Result<String, String> {
+    trace_from(root, locale, |locale, filename| {
         Ok((
             format!("embedded:{filename}"),
             publish(locale)?.into_bytes(),
@@ -344,9 +456,10 @@ pub(super) fn trace_embedded(root: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 13b7ad3cea68734300e999ac0de589ee5f9e7108365f7e42117509cc71ee2b6e Encode the host snapshot, guide_trace ranges and feed observations as JSON.
+// verus-boundary fa6a09587527b5a4badfb5c656659d633dd127b34158582d8f1ffb02717c151b Encode the host snapshot, guide_trace ranges and feed observations as JSON.
 fn trace_from(
     root: &Path,
+    locale: Option<&OsStr>,
     load: impl FnOnce(&str, &str) -> Result<(String, Vec<u8>), String>,
 ) -> Result<String, String> {
     use serde_json::{Value, json};
@@ -362,7 +475,7 @@ fn trace_from(
     let text = read_selected(
         &selection,
         || {
-            let (locale, filename) = endpoint()?;
+            let (locale, filename) = endpoint(locale)?;
             let (url, bytes) = load(locale, filename)?;
             source = json!({"url":url,"locale":locale,"sha256":digest(&bytes)});
             Ok(bytes)
@@ -439,52 +552,51 @@ pub(super) fn sync(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f3383bb58e9dabfdc98bb37d3bd22d2e02eb1fd68b3f33bd0fb0f993a963b8c0 Fetch the file selected by feed_locale from the registered channel.
-pub(super) fn fetch() -> Result<Vec<u8>, String> {
-    let (_, filename) = endpoint()?;
-    download(&format!("{CHANNEL}/{filename}"))
+// verus-boundary 6ebd469a7072f91dddcf500f165ca82fd596d7448a555440d676014c7609d431 Fetch the file selected by feed_locale from the registered channel.
+pub(super) fn fetch(
+    filename: &str,
+    download: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<(String, Vec<u8>), String> {
+    let url = format!("{CHANNEL}/{filename}");
+    let bytes = download(&url)?;
+    Ok((url, bytes))
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6c24cbbf83d261c0ff98bfbcdde727ccd4995a93f36f79db687969d99bc63194 Convert the OS locale environment observation to feed_locale input.
-fn endpoint() -> Result<(&'static str, &'static str), String> {
-    let value = std::env::var("CHRONO_INSTRUCTIONS_LOCALE");
-    match value.as_deref() {
-        Ok(s) => feed_locale(Some(s)),
-        Err(std::env::VarError::NotPresent) => feed_locale(None),
-        Err(_) => None,
-    }
-    .ok_or_else(|| "CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into())
+// verus-boundary ca944cfc6860165c60e8e85cea4a556947e0cfa1d35ae409b058b3255130caac Convert the OS locale environment observation to feed_locale input.
+pub(super) fn endpoint(locale: Option<&OsStr>) -> Result<(&'static str, &'static str), String> {
+    feed_locale(locale.map(OsStr::to_str))
+        .ok_or_else(|| "CHRONO_INSTRUCTIONS_LOCALE must be en or zh-CN".into())
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 26de597f867820b36950c25c045dbc01143d8fcc6d3c49cd973aa91f46d7e259 Invoke curl and collect the tool's stdout or failure diagnostic.
-pub(super) fn download(url: &str) -> Result<Vec<u8>, String> {
-    let output = Command::new("curl")
-        .args([
-            "-q",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "30",
-            "--max-filesize",
-            "4194304",
-            url,
-        ])
-        .output()
-        .map_err(|e| format!("fetch upstream rules: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
+// verus-boundary d79ffc2165c8f6e9fe07b4edb9f6d6eea9a95f676f06ebe6a3169c5c1c7750dd Pass the command status and stdout to response and format OS diagnostics.
+pub(super) fn download(
+    url: &str,
+    run: impl FnOnce(&mut Command) -> io::Result<Output>,
+) -> Result<Vec<u8>, String> {
+    let output = run(Command::new("curl").args([
+        "-q",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "30",
+        "--max-filesize",
+        "4194304",
+        url,
+    ]))
+    .map_err(|e| format!("fetch upstream rules: {e}"))?;
+    response(output.status.success(), output.stdout, || {
+        format!(
             "fetch upstream rules ({}): {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(output.stdout)
+        )
+    })
 }
