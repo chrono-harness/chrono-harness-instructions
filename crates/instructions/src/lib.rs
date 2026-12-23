@@ -541,7 +541,7 @@ fn raw_manifest(locale: &str) -> Result<Manifest, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 7d52b2936707d816be4d119faa3b0dc34148766fdf4d149ead7d213b224039d2 Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
+// verus-boundary b4216b4d57d5024079e8daa609388a72f45f9737707e09641e7b00a7606a44da Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
 fn prepare(
     host: &Path,
     mut selected: Option<InitSources>,
@@ -804,7 +804,8 @@ fn prepare(
         ));
     }
     let unchanged = changes.iter().filter(|c| c.unchanged()).collect();
-    let mut bindings = transaction::bind_inputs(&root, observed_inputs, unchanged, alias)?;
+    let mut bindings =
+        transaction::bind_inputs(&root, observed_inputs, BTreeMap::new(), unchanged, alias)?;
     bindings.external = external;
     changes.retain(|c| !c.unchanged());
     let mut directories: Vec<_> = directories.into_iter().collect();

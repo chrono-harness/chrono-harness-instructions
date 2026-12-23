@@ -24,6 +24,17 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn subscriber_binds_the_digest_or_both_absences(bytes: [u8; 32]) {
+    use policy::transaction::sync_inputs;
+    let (saved, absent) = sync_inputs(1u8, 2u8, Some(bytes));
+    let (empty, both) = sync_inputs(1u8, 2u8, None);
+    assert(saved@.dom() == set![1u8] && saved@[1u8] == bytes);
+    assert(absent@.dom() == set![2u8] && absent@[2u8].is_none());
+    assert(empty@.dom().is_empty() && both@.dom() == set![1u8, 2u8]);
+    assert(both@[1u8].is_none() && both@[2u8].is_none());
+}
+
+#[cfg(verus_keep_ghost)]
 fn only_directories_can_skip_the_second_stamp(initial: policy::transaction::Stamp,
     changed: policy::transaction::Stamp, error: u8, id: &str, other: &str)
     requires initial != changed, vstd::utf8::encode_utf8(id@) != vstd::utf8::encode_utf8(other@),

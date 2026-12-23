@@ -120,6 +120,43 @@ fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn only_missing_selection_defaults_to_all() {
+    use policy::inherit::{Selection, host_directory, optional, subscriber};
+    let invalid_host = host_directory(false);
+    assert(invalid_host.is_err());
+    let missing = optional(Err::<u8, u8>(2), |e: &u8| -> (r: bool)
+        ensures r == (*e == 2), { *e == 2 });
+    let denied = optional(Err::<u8, u8>(3), |e: &u8| -> (r: bool)
+        ensures r == (*e == 2), { *e == 2 });
+    assert(missing == Ok::<Option<u8>, u8>(None) && denied == Err::<Option<u8>, u8>(3));
+    let default = Selection::decode(None::<u8>, |_| Err(7u8));
+    let invalid = Selection::decode(Some(17u8), |b: u8| -> (r: Result<Selection, u8>)
+        ensures r == Err::<Selection, u8>(b), { Err(b) });
+    assert(default matches Ok(Selection::All { exclude }) && exclude@.is_empty());
+    assert(invalid == Err::<Selection, u8>(17));
+    let local = subscriber(true, || -> (r: Result<u8, String>)
+        ensures r == Ok::<u8, String>(3), { Ok(3u8) });
+    assert(local.is_err());
+}
+
+#[cfg(verus_keep_ghost)]
+fn policy_keeps_the_actual_allow_and_exclude_sets(
+    include: std::collections::BTreeSet<String>, exclude: std::collections::BTreeSet<String>,
+) {
+    use policy::inherit::Selection;
+    use policy::Mode;
+    let only = Selection::Only { include };
+    let all = Selection::All { exclude };
+    let off = Selection::Off;
+    let allowed = only.policy();
+    let excluded = all.policy();
+    let disabled = off.policy();
+    assert(allowed == (Mode::Only, Some(&include)));
+    assert(excluded == (Mode::All, Some(&exclude)));
+    assert(disabled == (Mode::Off, None));
+}
+
+#[cfg(verus_keep_ghost)]
 fn catalog_and_option_boundaries() {
     use policy::{catalog::*, host_paths::*};
     let bad = valid_id(&[97u8,47,98]);
