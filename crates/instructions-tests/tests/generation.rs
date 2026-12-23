@@ -2365,6 +2365,78 @@ fn root_guides_follow_published_selection_without_losing_host_text() {
 }
 
 #[test]
+fn sync_rechecks_selection_and_manifest_after_fetch_even_for_unchanged_guides() {
+    use test_support::sync_rules;
+    const CONFIG: &str = ".chrono-harness/rules.json";
+    const ABSENT: &str = "unchanged destination or literal alias changed";
+    let feed = |body| {
+        serde_json::to_vec(&serde_json::json!({
+            "schema":"chrono-agent-rules/v1","notice":"notice",
+            "rules":[{"id":"rule","text":body}]
+        }))
+        .unwrap()
+    };
+    for (existing, path, message) in [
+        (false, CONFIG, ABSENT),
+        (true, CONFIG, "registered input changed during preparation"),
+        (false, MANIFEST, ABSENT),
+        (true, MANIFEST, ABSENT),
+    ] {
+        for body in ["old", "new"] {
+            let host = Host::new();
+            if existing {
+                host.write(CONFIG, r#"{"mode":"all"}"#);
+            }
+            host.write("CLAUDE.md", "local rules\n");
+            sync_rules(&host.root, || Ok(feed("old"))).unwrap();
+            let before = host.read("CLAUDE.md");
+            let edit = if path == CONFIG {
+                r#"{"mode":"off"}"#
+            } else {
+                "{}"
+            };
+            let error = sync_rules(&host.root, || {
+                host.write(path, edit);
+                Ok(feed(body))
+            })
+            .unwrap_err();
+            let absolute = host.root.canonicalize().unwrap().join(path);
+            let mut expected = format!("{}: {message}", absolute.display());
+            if message == ABSENT && body == "new" {
+                expected.push_str("; published=[]; unrestored=[]");
+            }
+            assert_eq!(error, expected);
+            assert_eq!(host.read(path), edit.as_bytes());
+            assert_eq!(host.read("CLAUDE.md"), before);
+            assert_alias(&host);
+        }
+    }
+}
+
+#[test]
+fn local_manifest_precedes_invalid_selection_and_only_missing_rules_default() {
+    use test_support::{read_rules, sync_rules, trace_rules};
+    let host = Host::new();
+    let no_fetch = || panic!("unexpected fetch");
+    let bad_root = format!("host root is not a directory: {}", host.method.display());
+    assert_eq!(read_rules(&host.method, no_fetch).unwrap_err(), bad_root);
+    assert_eq!(trace_rules(&host.method, no_fetch).unwrap_err(), bad_root);
+    let config = host.root.join(".chrono-harness/rules.json");
+    fs::create_dir_all(&config).unwrap();
+    let error = read_rules(&host.root, no_fetch).unwrap_err();
+    assert!(error.starts_with(&format!("{}: ", config.display())));
+    let error = sync_rules(&host.root, no_fetch).unwrap_err();
+    assert!(
+        error.ends_with("rules.json: expected a regular file (aliases are not supported here)")
+    );
+    host.write(MANIFEST, "{}");
+    let local = "host uses a local instruction manifest; use generate";
+    assert_eq!(sync_rules(&host.root, no_fetch).unwrap_err(), local);
+    assert_eq!(trace_rules(&host.root, no_fetch).unwrap_err(), local);
+    assert!(!host.root.join("CLAUDE.md").exists());
+}
+
+#[test]
 fn guide_and_feed_share_the_exact_resolved_projection() {
     use chrono_instructions::test_support::{publish_catalog, read_rules, sync_rules};
     use serde_json::{Value, json};

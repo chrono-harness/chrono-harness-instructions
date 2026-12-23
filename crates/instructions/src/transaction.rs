@@ -603,7 +603,6 @@ use crate::publication_decision::{Repair, repair};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 #[cfg(not(verus_keep_ghost))]
 use sha2::{Digest, Sha256};
-#[cfg(not(verus_keep_ghost))]
 use std::collections::BTreeMap;
 #[cfg(not(verus_keep_ghost))]
 use std::io::Write;
@@ -678,12 +677,35 @@ pub(super) struct Bindings {
     pub external: Vec<ExternalInput>,
 }
 
-#[cfg(not(verus_keep_ghost))]
-impl Bindings {
-    // verus-boundary c775db7652ef7e074b483adc2e9ef959f5bfcdbc06a244c8ffc741f0b9704183 Insert the absent file observation into the native path bindings.
-    pub(super) fn require_absent(&mut self, path: &str) {
-        self.unchanged.insert(path.to_owned(), None);
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::cmp::OrdSpec;
+
+verus! {
+/// Bind the pre-fetch digest or require the selection to stay absent.
+/// The local publisher manifest must stay absent in either case.
+pub(crate) fn sync_inputs<K: Ord>(config: K, manifest: K, digest: Option<[u8; 32]>)
+    -> (out: (BTreeMap<K, [u8; 32]>, BTreeMap<K, Option<Object>>))
+    requires vstd::laws_cmp::obeys_cmp::<K>(), !(config.cmp_spec(&manifest) is Equal),
+    ensures btree_map_inv(&out.0), btree_map_inv(&out.1),
+        match digest {
+            Some(bytes) => out.0@ == Map::empty().insert(config, bytes)
+                && out.1@ == Map::empty().insert(manifest, None),
+            None => out.0@ == Map::<K, [u8; 32]>::empty()
+                && out.1@ == Map::empty().insert(manifest, None).insert(config, None),
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    let mut observed = BTreeMap::new();
+    let mut absent = BTreeMap::new();
+    absent.insert(manifest, None);
+    match digest {
+        Some(bytes) => { observed.insert(config, bytes); },
+        None => { absent.insert(config, None); },
     }
+    (observed, absent)
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -721,14 +743,18 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 87571271163ee8fd6fc707be7a0f73dafb985951b5e15b1ed2917eea7de24979 Read paths and retain objects admitted by registered_object, check_object and literal_alias.
+// verus-boundary cce8f095ae2fb949d955d7a339b1c1e9b10374648822fe6c8883031981d41e04 Keep the required absences and read paths for registered_object, check_object and literal_alias.
 pub(super) fn bind_inputs(
     root: &Path,
     inputs: BTreeMap<String, [u8; 32]>,
+    absent: BTreeMap<String, Option<Object>>,
     unchanged: Vec<&Change>,
     alias: bool,
 ) -> Result<Bindings, String> {
-    let mut bound = Bindings::default();
+    let mut bound = Bindings {
+        unchanged: absent,
+        ..Bindings::default()
+    };
     for (name, digest) in inputs {
         let path = target(root, &name)?;
         let object = registered_object(observe(&path)?, &digest)

@@ -48,14 +48,17 @@ pub fn append_rule(result: &mut Vec<u8>, notice: &[u8], id: &[u8], text: &[u8])
 }
 }
 
+#[cfg(verus_keep_ghost)]
+use super::Mode;
 #[cfg(not(verus_keep_ghost))]
 use super::catalog::{self, Catalog, Manifest};
 #[cfg(not(verus_keep_ghost))]
 use crate::rule_selection::{self, Mode, Row};
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 #[cfg(not(verus_keep_ghost))]
-use std::{collections::BTreeSet, fs, io, path::Path, process::Command};
+use std::{fs, io, path::Path, process::Command};
 
 #[cfg(not(verus_keep_ghost))]
 const CHANNEL: &str =
@@ -82,12 +85,12 @@ struct Rule {
     text: String,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
-enum Selection {
+verus! {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields))]
+pub(crate) enum Selection {
     All {
-        #[serde(default)]
+        #[cfg_attr(not(verus_keep_ghost), serde(default))]
         exclude: BTreeSet<String>,
     },
     Only {
@@ -96,32 +99,82 @@ enum Selection {
     Off,
 }
 
-#[cfg(not(verus_keep_ghost))]
 impl Selection {
-    // verus-boundary 47c26c7f25a0ae958b0163db859dc975a08ce0a3a96428c725d96b5e8607abe6 Read the optional host selection JSON from its registered filesystem path.
-    fn read(root: &Path) -> Result<Self, String> {
-        if !root.is_dir() {
-            return Err(format!("host root is not a directory: {}", root.display()));
-        }
-        let path = root.join(CONFIG);
-        match fs::read(&path) {
-            Ok(bytes) => {
-                serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::All {
-                exclude: BTreeSet::new(),
-            }),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
-    }
-
-    // verus-boundary e8fd9376ebb450d6c9eadcc9e915cdd1f7a0d1d2cd5f8f90685b0752a58c2d2c Project the Serde selection variant and borrow the name set consumed by row.
-    fn policy(&self) -> (Mode, Option<&BTreeSet<String>>) {
+    pub(crate) fn policy(&self) -> (out: (Mode, Option<&BTreeSet<String>>))
+        ensures out == match self {
+            Self::All { exclude } => (Mode::All, Some(exclude)),
+            Self::Only { include } => (Mode::Only, Some(include)),
+            Self::Off => (Mode::Off, None),
+        },
+    {
         match self {
             Self::All { exclude } => (Mode::All, Some(exclude)),
             Self::Only { include } => (Mode::Only, Some(include)),
             Self::Off => (Mode::Off, None),
         }
+    }
+
+    /// Only an absent input defaults to every rule. A present input must decode.
+    pub(crate) fn decode<T, E, F: FnOnce(T) -> Result<Self, E>>(input: Option<T>, parse: F)
+        -> (out: Result<Self, E>)
+        requires forall|value: T| parse.requires((value,)),
+        ensures match input {
+            Some(value) => parse.ensures((value,), out),
+            None => out matches Ok(Self::All { exclude }) && exclude@ == Set::<String>::empty(),
+        },
+    {
+        match input {
+            Some(value) => parse(value),
+            None => Ok(Self::All { exclude: BTreeSet::new() }),
+        }
+    }
+}
+
+pub(crate) fn host_directory(directory: bool) -> (out: Result<(), &'static str>)
+    ensures out == if directory { Ok(()) } else { Err("host root is not a directory") },
+{
+    if directory { Ok(()) } else { Err("host root is not a directory") }
+}
+
+pub(crate) fn optional<T, E, F: FnOnce(&E) -> bool>(read: Result<T, E>, missing: F)
+    -> (out: Result<Option<T>, E>)
+    requires forall|e: &E| missing.requires((e,)),
+    ensures match read {
+        Ok(value) => out == Ok::<Option<T>, E>(Some(value)),
+        Err(e) => (missing.ensures((&e,), true) && out == Ok::<Option<T>, E>(None))
+            || (missing.ensures((&e,), false) && out == Err::<Option<T>, E>(e)),
+    },
+{
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(e) => if missing(&e) { Ok(None) } else { Err(e) },
+    }
+}
+
+/// A local publisher cannot subscribe, even when its selection would also fail.
+pub(crate) fn subscriber<T, F: FnOnce() -> Result<T, String>>(local: bool, read: F)
+    -> (out: Result<T, String>)
+    requires !local ==> read.requires(()),
+    ensures if local { out matches Err(e) && e@ == "host uses a local instruction manifest; use generate"@ }
+        else { read.ensures((), out) },
+{
+    if local { return Err("host uses a local instruction manifest; use generate".to_string()); }
+    read()
+}
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Selection {
+    // verus-boundary 43e6e44f280b82ad81cf0080467adac018ecb3fa1e319764203b4729d30ddfeb Supply file bytes, the OS NotFound classification and the JSON decoder to optional and decode.
+    fn read(root: &Path) -> Result<Self, String> {
+        host_directory(root.is_dir())
+            .map_err(|message| format!("{message}: {}", root.display()))?;
+        let path = root.join(CONFIG);
+        let input = optional(fs::read(&path), |e| e.kind() == io::ErrorKind::NotFound)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::decode(input, |bytes| {
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
     }
 }
 
@@ -231,25 +284,17 @@ fn read_selected(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 99d76780f2263c1dd63539188f1a7f5aa21f8f65a93aa20ce6e9d510fc59bafb Observe the manifest and optional selection file before publication.
+// verus-boundary 7537e3b58b6c97bdbb407222c63cfa9efcd65ecd1f8fac46f4f75bc07adc2cae Pass manifest metadata, a regular-file snapshot and JSON decoding to subscriber and Selection::decode.
 fn inputs(root: &Path) -> Result<(Option<super::transaction::Snapshot>, Selection), String> {
     use super::{MANIFEST, metadata, regular};
-    if !root.is_dir() {
-        return Err(format!("host root is not a directory: {}", root.display()));
-    }
+    host_directory(root.is_dir()).map_err(|message| format!("{message}: {}", root.display()))?;
     super::parents(root, MANIFEST, &mut BTreeSet::new())?;
-    if metadata(&root.join(MANIFEST))?.is_some() {
-        return Err("host uses a local instruction manifest; use generate".into());
-    }
-    let selected = regular(&root.join(CONFIG))?;
-    let selection = match &selected {
-        Some(input) => {
-            serde_json::from_slice(&input.bytes).map_err(|error| format!("{CONFIG}: {error}"))?
-        }
-        None => Selection::All {
-            exclude: BTreeSet::new(),
-        },
-    };
+    let selected = subscriber(metadata(&root.join(MANIFEST))?.is_some(), || {
+        regular(&root.join(CONFIG))
+    })?;
+    let selection = Selection::decode(selected.as_ref(), |input| {
+        serde_json::from_slice(&input.bytes).map_err(|error| format!("{CONFIG}: {error}"))
+    })?;
     Ok((selected, selection))
 }
 
@@ -354,13 +399,12 @@ fn trace_from(
 
 /// Publish a materialized guide while preserving host text and the literal root alias.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 82a28ddf7e54e680ffb5a682a1d105763fa0c980dce45442070ea8ea3ad32c3e Bind snapshots and installed aliases to the filesystem transaction using unchanged_content.
+// verus-boundary c44c26c9f49abbbb43387e34ab6a0bea895760105b18c906a264e637aaa31dbe Supply the captured selection digest to sync_inputs and bind its maps with the real guide paths and alias.
 pub(super) fn sync(
     host: &Path,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
 ) -> Result<Vec<std::path::PathBuf>, String> {
     use super::{Fault, MANIFEST, transaction};
-    use std::collections::BTreeMap;
 
     transaction::run(host, Fault::default(), |root| {
         let (selected, selection) = inputs(root)?;
@@ -368,20 +412,20 @@ pub(super) fn sync(
         let block = managed_block(&text)?;
         let mut changes = vec![];
         let alias = super::root_guides(root, &block, &mut changes)?;
-        let mut observed = BTreeMap::new();
-        if let Some(snapshot) = &selected {
-            observed.insert(CONFIG.to_owned(), transaction::sha256(&snapshot.bytes));
-        }
-        let mut bindings = transaction::bind_inputs(
+        let (observed, absent) = transaction::sync_inputs(
+            CONFIG.to_owned(),
+            MANIFEST.to_owned(),
+            selected
+                .as_ref()
+                .map(|snapshot| transaction::sha256(&snapshot.bytes)),
+        );
+        let bindings = transaction::bind_inputs(
             root,
             observed,
+            absent,
             changes.iter().filter(|change| change.unchanged()).collect(),
             alias,
         )?;
-        if selected.is_none() {
-            bindings.require_absent(CONFIG);
-        }
-        bindings.require_absent(MANIFEST);
         changes.retain(|change| !change.unchanged());
         Ok((changes, vec![], bindings))
     })
