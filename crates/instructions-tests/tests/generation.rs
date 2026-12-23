@@ -2322,6 +2322,98 @@ fn rule_trace_distinguishes_selection_projection_and_actual_use() {
 }
 
 #[test]
+fn trace_and_sync_share_the_exact_old_span_and_host_bytes() {
+    use serde_json::{Value, json};
+    use test_support::{sync_rules, trace_rules};
+    let host = Host::new();
+    host.write(".chrono-harness/rules.json", r#"{"mode":"off"}"#);
+    let offline = || panic!("disabled subscriptions must not fetch");
+    let trace = || -> Value {
+        let before = host.snapshot();
+        let trace = trace_rules(&host.root, offline).unwrap();
+        assert_eq!(host.snapshot(), before);
+        serde_json::from_str(&trace).unwrap()
+    };
+    let block = format!("{BEGIN}\n{END}");
+    let stale = format!("{BEGIN}\r\nold\r\n{END}");
+    let prefix = b"\xffhost\r\n";
+    let suffix = b"\r\n\x80local";
+    host.write(
+        "CLAUDE.md",
+        [prefix.as_slice(), stale.as_bytes(), suffix].concat(),
+    );
+    let old = trace();
+    assert_eq!(old["guide"]["state"], "stale");
+    let end = prefix.len() + stale.len();
+    assert_eq!(
+        old["guide"]["host_ranges"],
+        json!([[0, prefix.len()], [end, end + suffix.len()]])
+    );
+    sync_rules(&host.root, offline).unwrap();
+    assert_alias(&host);
+    assert_eq!(
+        host.read("CLAUDE.md"),
+        [prefix.as_slice(), block.as_bytes(), suffix].concat()
+    );
+    let new = trace();
+    let end = prefix.len() + block.len();
+    assert_eq!(new["guide"]["state"], "current");
+    assert_eq!(
+        new["guide"]["host_ranges"],
+        json!([[0, prefix.len()], [end, end + suffix.len()]])
+    );
+    host.write("CLAUDE.md", &block);
+    assert_eq!(trace()["guide"]["host_ranges"], json!([]));
+    host.write("CLAUDE.md", prefix);
+    assert_eq!(trace()["guide"]["host_ranges"], json!([[0, prefix.len()]]));
+}
+
+#[test]
+fn a_regular_agents_donor_supplies_bytes_and_mode_but_is_not_an_installed_guide() {
+    use std::os::unix::fs::PermissionsExt;
+    use test_support::{sync_rules, trace_rules};
+    let host = Host::new();
+    host.write(".chrono-harness/rules.json", r#"{"mode":"off"}"#);
+    let offline = || panic!("disabled subscriptions must not fetch");
+    let block = format!("{BEGIN}\n{END}");
+    host.write("AGENTS.md", format!("note\n{block}"));
+    fs::set_permissions(
+        host.root.join("AGENTS.md"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    let before = host.snapshot();
+    let trace: serde_json::Value =
+        serde_json::from_str(&trace_rules(&host.root, offline).unwrap()).unwrap();
+    assert_eq!(trace["guide"]["state"], "missing");
+    assert_eq!(trace["guide"]["host_ranges"], serde_json::json!([]));
+    assert_eq!(trace["guide"]["sha256"], serde_json::Value::Null);
+    assert_eq!(host.snapshot(), before);
+    sync_rules(&host.root, offline).unwrap();
+    assert_alias(&host);
+    assert_eq!(host.read("CLAUDE.md"), format!("note\n{block}").as_bytes());
+    let mode = || {
+        fs::metadata(host.root.join("CLAUDE.md"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    assert_eq!(mode(), 0o640);
+    fs::remove_file(host.root.join("AGENTS.md")).unwrap();
+    host.write("AGENTS.md", format!("note\n{BEGIN}\nold\n{END}"));
+    fs::set_permissions(
+        host.root.join("AGENTS.md"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    sync_rules(&host.root, offline).unwrap();
+    assert_eq!(mode(), 0o640);
+    assert_alias(&host);
+    assert!(sync_rules(&host.root, offline).unwrap().is_empty());
+}
+
+#[test]
 fn root_guides_follow_published_selection_without_losing_host_text() {
     use chrono_instructions::test_support::sync_rules;
     let h = tempfile::tempdir().unwrap();

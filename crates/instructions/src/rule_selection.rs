@@ -73,6 +73,63 @@ pub fn row(mode: &Mode, id: &[u8], trimmed: &[u8], selected: Option<&[u8]>, prev
 /// The replacement range includes both markers and leaves the closing line ending with the host.
 pub enum GuideEdit { Append(bool), Replace(usize, usize), Malformed, InvalidLine }
 
+/// Keep the old half-open interval alongside the replacement. Trace describes
+/// the file on disk, whose length need not match the prospective guide.
+pub(crate) struct Projection {
+    pub bytes: Vec<u8>,
+    pub old_span: Option<(usize, usize)>,
+}
+
+pub(crate) fn splice(bytes: &[u8], block: &[u8], edit: GuideEdit)
+    -> (out: Result<Projection, &'static str>)
+    requires edit matches GuideEdit::Replace(a, b) ==> a <= b <= bytes.len(),
+    ensures match edit {
+        GuideEdit::Append(separator) => out matches Ok(p) && p.old_span.is_none()
+            && p.bytes@ == bytes@ + (if separator { seq![10u8] } else { Seq::empty() }) + block@ + seq![10u8],
+        GuideEdit::Replace(a, b) => out matches Ok(p) && p.old_span == Some((a,b))
+            && p.bytes@ == bytes@.take(a as int) + block@ + bytes@.skip(b as int),
+        GuideEdit::Malformed => out == Err::<Projection, &str>("malformed or duplicate managed delimiters"),
+        GuideEdit::InvalidLine => out == Err::<Projection, &str>("managed delimiters must be ordered standalone lines"),
+    },
+{
+    match edit {
+        GuideEdit::Append(separator) => {
+            let mut result = Vec::new();
+            result.extend_from_slice(bytes);
+            if separator { result.push(10); }
+            result.extend_from_slice(block);
+            result.push(10);
+            Ok(Projection { bytes: result, old_span: None })
+        },
+        GuideEdit::Replace(start, end) => {
+            let mut result = Vec::new();
+            result.extend_from_slice(&bytes[..start]);
+            result.extend_from_slice(block);
+            result.extend_from_slice(&bytes[end..]);
+            Ok(Projection { bytes: result, old_span: Some((start, end)) })
+        },
+        GuideEdit::Malformed => Err("malformed or duplicate managed delimiters"),
+        GuideEdit::InvalidLine => Err("managed delimiters must be ordered standalone lines"),
+    }
+}
+
+pub(crate) fn subscription_block(text: &[u8], reserved: &[u8], begin: &[u8], end: &[u8])
+    -> (out: Result<Vec<u8>, &'static str>)
+    ensures if exists|i:int| #[trigger] prefix_at(text@,reserved@,i) {
+        out == Err::<Vec<u8>, &str>("upstream rules contain reserved guide delimiters")
+    } else { out matches Ok(block) && block@ == begin@ + seq![10u8] + text@ + end@ },
+{
+    if !safe_projection(text, reserved) {
+        return Err("upstream rules contain reserved guide delimiters");
+    }
+    let mut block = Vec::new();
+    block.extend_from_slice(begin);
+    block.push(10);
+    block.extend_from_slice(text);
+    block.extend_from_slice(end);
+    Ok(block)
+}
+
 /// Publish the primary guide's exact bytes only when the second rendered root agrees.
 pub fn consolidate_guides(primary: Vec<u8>, other: Option<&[u8]>) -> (result: Result<Vec<u8>, ()>)
     ensures
