@@ -35,12 +35,130 @@ pub fn staged_change(status: i32) -> (changed: Option<bool>)
 {
     match status { 0 => Some(false), 1 => Some(true), _ => None }
 }
+
+#[derive(Clone, Copy)]
+pub enum Change { Orphan, Fetch, Detach, Add, Commit, Push }
+
+/// The checked source is the only event allowed to consult the publication ref.
+pub fn checkout<E, B: FnOnce() -> Result<bool, E>, G: Fn(Change) -> Result<(), E>>(
+    current: bool, branch: B, git: &G,
+) -> (out: Result<bool, E>)
+    requires current ==> branch.requires(()), forall|c: Change| git.requires((c,)),
+    ensures if !current { out == Ok(false) } else {
+        match out {
+            Ok(ready) => ready && (
+                (branch.ensures((), Ok(false)) && git.ensures((Change::Orphan,), Ok(()))) ||
+                (branch.ensures((), Ok(true)) && git.ensures((Change::Fetch,), Ok(()))
+                    && git.ensures((Change::Detach,), Ok(())))),
+            Err(e) => branch.ensures((), Err(e)) ||
+                (branch.ensures((), Ok(false)) && git.ensures((Change::Orphan,), Err(e))) ||
+                (branch.ensures((), Ok(true)) && (git.ensures((Change::Fetch,), Err(e)) ||
+                    (git.ensures((Change::Fetch,), Ok(())) && git.ensures((Change::Detach,), Err(e))))),
+        }
+    },
+{
+    let published = current && branch()?;
+    match publication_base(current, published) {
+        PublicationBase::Stale => return Ok(false),
+        PublicationBase::First => git(Change::Orphan)?,
+        PublicationBase::Existing => {
+            git(Change::Fetch)?;
+            git(Change::Detach)?;
+        }
+    }
+    Ok(true)
+}
+
+/// Checkout errors, unchanged inputs and failures must not turn into a push.
+pub fn submit<E, G: Fn(Change) -> Result<(), E>, S: FnOnce() -> Result<(), E>,
+    D: FnOnce() -> Result<bool, E>>(
+    ready: Result<bool, E>, git: &G, stage: S, changed: D,
+) -> (out: Result<(), E>)
+    requires stage.requires(()), changed.requires(()), forall|c: Change| git.requires((c,)),
+    ensures match ready {
+        Err(e) => out == Err::<(), E>(e),
+        Ok(false) => out == Ok(()),
+        Ok(true) => (out.is_err() && stage.ensures((), out)) ||
+            (stage.ensures((), Ok(())) && ((out.is_err() && git.ensures((Change::Add,), out)) ||
+            (git.ensures((Change::Add,), Ok(())) && (
+                (out matches Err(e) && changed.ensures((), Err(e))) ||
+                (changed.ensures((), Ok(false)) && out == Ok(())) ||
+                (changed.ensures((), Ok(true)) && (
+                    (out.is_err() && git.ensures((Change::Commit,), out)) ||
+                    (git.ensures((Change::Commit,), Ok(())) && git.ensures((Change::Push,), out)))))))),
+    },
+{
+    if !ready? { return Ok(()); }
+    stage()?;
+    git(Change::Add)?;
+    if !changed()? { return Ok(()); }
+    git(Change::Commit)?;
+    git(Change::Push)
+}
+
+#[derive(Clone, Copy)]
+pub enum Asset { Chinese, English, Attribution, License }
+
+pub fn rendered<T, E>(code: u8, data: T, error: E) -> (out: Result<T, E>)
+    ensures out == if code == 0 { Ok(data) } else { Err(error) },
+{
+    if code == 0 { Ok(data) } else { Err(error) }
+}
+
+pub struct Package<T> {
+    pub chinese: T,
+    pub english: T,
+    pub attribution: T,
+    pub license: T,
+}
+
+/// Obtain all inputs while still in the checked source tree.
+pub fn prepare<T, E, R: Fn(Asset) -> Result<T, E>>(read: R) -> (out: Result<Package<T>, E>)
+    requires forall|item: Asset| read.requires((item,)),
+    ensures match out {
+        Ok(p) => read.ensures((Asset::Chinese,), Ok(p.chinese))
+            && read.ensures((Asset::English,), Ok(p.english))
+            && read.ensures((Asset::Attribution,), Ok(p.attribution))
+            && read.ensures((Asset::License,), Ok(p.license)),
+        Err(e) => read.ensures((Asset::Chinese,), Err(e)) ||
+            ((exists|c: T| read.ensures((Asset::Chinese,), Ok(c))) && (
+            read.ensures((Asset::English,), Err(e)) ||
+            ((exists|en: T| read.ensures((Asset::English,), Ok(en))) && (
+            read.ensures((Asset::Attribution,), Err(e)) ||
+            ((exists|a: T| read.ensures((Asset::Attribution,), Ok(a))) &&
+            read.ensures((Asset::License,), Err(e))))))),
+    },
+{
+    let chinese = read(Asset::Chinese)?;
+    let english = read(Asset::English)?;
+    let attribution = read(Asset::Attribution)?;
+    let license = read(Asset::License)?;
+    Ok(Package { chinese, english, attribution, license })
+}
+
+pub fn write_package<T, E, W: Fn(Asset, T) -> Result<(), E>>(
+    p: Package<T>, write: W,
+) -> (out: Result<(), E>)
+    requires forall|item: Asset, data: T| write.requires((item, data)),
+    ensures (out.is_err() && write.ensures((Asset::Chinese, p.chinese), out)) ||
+        (write.ensures((Asset::Chinese, p.chinese), Ok(())) && (
+        (out.is_err() && write.ensures((Asset::English, p.english), out)) ||
+        (write.ensures((Asset::English, p.english), Ok(())) && (
+        (out.is_err() && write.ensures((Asset::Attribution, p.attribution), out)) ||
+        (write.ensures((Asset::Attribution, p.attribution), Ok(())) &&
+        write.ensures((Asset::License, p.license), out)))))),
+{
+    write(Asset::Chinese, p.chinese)?;
+    write(Asset::English, p.english)?;
+    write(Asset::Attribution, p.attribution)?;
+    write(Asset::License, p.license)
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
-    use super::{PublicationBase, publication_base, staged_change};
-    use std::{env, fs, io, path::Path, process::Command};
+    use super::{Asset, Change, checkout, prepare, rendered, staged_change, submit, write_package};
+    use std::{ffi::OsString, io, path::Path};
 
     const DEV: &str = "refs/heads/dev";
     const PUBLISHED: &str = "refs/heads/published-rules";
@@ -67,99 +185,112 @@ mod host {
         }
     }
 
-    // verus-boundary 728e563890589f5f5bf647a08d2bcf9386d4466a8961fec86c8414bb7f0c9e3d Issue Git commands and stage files using current_source, publication_base and staged_change.
+    // verus-boundary 81d1fb3c31a04669b7c7eb81ac64eab8bd16ee0d92e98dc528c4386ff3ed6813 Supply the remote observations and Git arguments to checkout and submit.
     pub fn publish(
         source: &str,
-        mut git: impl FnMut(&[&str]) -> io::Result<GitResult>,
+        git: impl Fn(&[&str]) -> io::Result<GitResult>,
         stage: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let dev = git(&["ls-remote", "origin", DEV])?.checked()?;
         let current = super::current_source(dev.split_ascii_whitespace().next(), source);
-        // A stale event must not depend on the state of the publication branch.
-        let published = current
-            && !git(&["ls-remote", "--heads", "origin", PUBLISHED])?
-                .checked()?
-                .is_empty();
-        match publication_base(current, published) {
-            PublicationBase::Stale => return Ok(()),
-            PublicationBase::First => {
-                git(&["switch", "--orphan", "published-rules"])?.checked()?;
-            }
-            PublicationBase::Existing => {
-                git(&["fetch", "--no-tags", "--depth=1", "origin", PUBLISHED])?.checked()?;
-                git(&["switch", "--detach", "FETCH_HEAD"])?.checked()?;
-            }
-        }
-        stage()?;
-        git(&["add", "--", FILES[0], FILES[1], FILES[2], FILES[3]])?.checked()?;
-        let diff = git(&["diff", "--cached", "--quiet"])?;
-        match staged_change(diff.code) {
-            Some(false) => return Ok(()),
-            None => {
-                diff.checked()?;
-            }
-            Some(true) => {}
-        }
-        git(&[
-            "-c",
-            "user.name=github-actions",
-            "-c",
-            "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-            "commit",
-            "-m",
-            &format!("Publish rules from {source}"),
-        ])?
-        .checked()?;
-        git(&["push", "origin", "HEAD:refs/heads/published-rules"])?.checked()?;
-        Ok(())
+        let change = |step| {
+            match step {
+                Change::Orphan => git(&["switch", "--orphan", "published-rules"]),
+                Change::Fetch => git(&["fetch", "--no-tags", "--depth=1", "origin", PUBLISHED]),
+                Change::Detach => git(&["switch", "--detach", "FETCH_HEAD"]),
+                Change::Add => git(&["add", "--", FILES[0], FILES[1], FILES[2], FILES[3]]),
+                Change::Commit => git(&[
+                    "-c",
+                    "user.name=github-actions",
+                    "-c",
+                    "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+                    "commit",
+                    "-m",
+                    &format!("Publish rules from {source}"),
+                ]),
+                Change::Push => git(&["push", "origin", "HEAD:refs/heads/published-rules"]),
+            }?
+            .checked()
+            .map(|_| ())
+        };
+        let ready = checkout(
+            current,
+            || {
+                Ok(!git(&["ls-remote", "--heads", "origin", PUBLISHED])?
+                    .checked()?
+                    .is_empty())
+            },
+            &change,
+        );
+        submit(ready, &change, stage, || {
+            let diff = git(&["diff", "--cached", "--quiet"])?;
+            staged_change(diff.code)
+                .ok_or_else(|| io::Error::other(format!("git exited with {}", diff.code)))
+        })
     }
 
-    // verus-boundary aba53c6fa3eccd54742391e7b570a8d515c48ded6c57e646bc761bf6b5da7025 Read the CI environment and execute the release Git and filesystem adapters.
-    pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-        use std::process::Stdio;
-        let source = env::var("SOURCE_SHA")?;
-        let rules = chrono_instructions::dispatch(&["publish-rules".into()]);
-        if rules.exit_code != 0 {
-            return Err(rules.stderr.into());
-        }
-        let english = chrono_instructions::dispatch(&[
-            "publish-rules".into(),
-            "--locale".into(),
-            "en".into(),
-        ]);
-        if english.exit_code != 0 {
-            return Err(english.stderr.into());
-        }
+    // verus-boundary fbf96f4e4d0ee0a5397472a283b9794d7d543ab72534f2bcc64fc41ef8a8523d Adapt the environment, locale arguments, license paths and publication filenames to prepare and write_package.
+    pub fn run(
+        source: Result<String, std::env::VarError>,
+        dispatch: impl Fn(&[OsString]) -> chrono_instructions::CliOutput,
+        read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+        git: impl Fn(&[&str]) -> io::Result<GitResult>,
+        write: impl Fn(&str, Vec<u8>) -> io::Result<()>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let source = source?;
         let licenses = Path::new("docs/licenses");
-        let attribution = fs::read(licenses.join(FILES[1]))?;
-        let license = fs::read(licenses.join(FILES[2]))?;
-        publish(
-            &source,
-            |args| {
-                let result = Command::new("git")
-                    .args(args)
-                    .stderr(Stdio::inherit())
-                    .output()?;
-                Ok(GitResult {
-                    code: result.status.code().unwrap_or(-1),
-                    stdout: String::from_utf8(result.stdout).map_err(io::Error::other)?,
-                })
-            },
-            || {
-                fs::write(FILES[0], rules.stdout)?;
-                fs::write(FILES[3], english.stdout)?;
-                fs::write(FILES[1], attribution)?;
-                fs::write(FILES[2], license)
-            },
-        )?;
+        let render = |args: &[OsString]| {
+            let rules = dispatch(args);
+            rendered(rules.exit_code, rules.stdout.into_bytes(), rules.stderr)
+        };
+        let package = prepare(|item| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(match item {
+                Asset::Chinese => render(&["publish-rules".into()])?,
+                Asset::English => {
+                    render(&["publish-rules".into(), "--locale".into(), "en".into()])?
+                }
+                Asset::Attribution => read(&licenses.join(FILES[1]))?,
+                Asset::License => read(&licenses.join(FILES[2]))?,
+            })
+        })?;
+        publish(&source, git, || {
+            write_package(package, |item, data| {
+                let name = match item {
+                    Asset::Chinese => FILES[0],
+                    Asset::English => FILES[3],
+                    Asset::Attribution => FILES[1],
+                    Asset::License => FILES[2],
+                };
+                write(name, data)
+            })
+        })?;
         Ok(())
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
-pub use host::{GitResult, publish};
+pub use host::{GitResult, publish, run};
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 163f964d4bca804ebc47043753ee1476aee837fb304da0528be8b7d32cf68699 Report publish failures through Rust's process termination interface.
+// verus-boundary 87d7545ad6f2a88a1153e168a7bbf87585315a70c389e7102ef703c4d20d1ca1 Connect the system adapters to run and return its result through Rust termination.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    host::run()
+    use std::{
+        env, fs, io,
+        process::{Command, Stdio},
+    };
+    run(
+        env::var("SOURCE_SHA"),
+        chrono_instructions::dispatch,
+        |path| fs::read(path),
+        |args| {
+            let result = Command::new("git")
+                .args(args)
+                .stderr(Stdio::inherit())
+                .output()?;
+            Ok(GitResult {
+                code: result.status.code().unwrap_or(-1),
+                stdout: String::from_utf8(result.stdout).map_err(io::Error::other)?,
+            })
+        },
+        |name, bytes| fs::write(name, bytes),
+    )
 }
