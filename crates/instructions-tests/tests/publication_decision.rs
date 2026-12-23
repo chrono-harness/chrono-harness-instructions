@@ -340,6 +340,58 @@ fn commit_observation_matches_only_the_complete_original_identity(
 }
 
 #[cfg(verus_keep_ghost)]
+fn publication_requires_a_checkout_and_a_positive_diff(first: u8, later: u8) {
+    use publish_rules::{Change, checkout, submit};
+    let git = |c: Change| -> (r: Result<(), u8>)
+        ensures r == if c is Fetch { Err::<(), u8>(first) }
+            else if c is Commit { Err(later) } else { Ok(()) },
+    { match c { Change::Fetch => Err(first), Change::Commit => Err(later), _ => Ok(()) } };
+    let stale = checkout(false, || Err(later), &git);
+    assert(stale == Ok::<bool, u8>(false));
+    let failed = checkout(true, || -> (r: Result<bool, u8>)
+        ensures r == Ok::<bool, u8>(true), { Ok(true) }, &git);
+    assert(failed == Err::<bool, u8>(first));
+    let stopped = submit(failed, &git, || Err(later), || Err(later));
+    assert(stopped == Err::<(), u8>(first));
+    let fresh = checkout(true, || -> (r: Result<bool, u8>)
+        ensures r == Ok::<bool, u8>(false), { Ok(false) }, &git);
+    assert(fresh == Ok::<bool, u8>(true));
+    let stage = || -> (r: Result<(), u8>) ensures r == Ok::<(), u8>(()), { Ok(()) };
+    let clean = submit(fresh, &git, stage, || -> (r: Result<bool, u8>)
+        ensures r == Ok::<bool, u8>(false), { Ok(false) });
+    assert(clean == Ok::<(), u8>(()));
+    let changed = submit(fresh, &git, stage, || -> (r: Result<bool, u8>)
+        ensures r == Ok::<bool, u8>(true), { Ok(true) });
+    assert(changed == Err::<(), u8>(later));
+}
+
+#[cfg(verus_keep_ghost)]
+fn publication_retains_the_failed_locale_and_first_bad_write(code: u8, first: u8, later: u8) {
+    use publish_rules::{Asset, Package, prepare, rendered, write_package};
+    let failed = rendered(code, 2u8, first);
+    if code != 0 { assert(failed == Err::<u8, u8>(first)); }
+    let inputs = prepare(|item: Asset| -> (r: Result<u8, u8>)
+        ensures r == if item is Chinese { Ok::<u8, u8>(1u8) }
+            else if item is English { Err(first) } else { Err(later) },
+    { match item { Asset::Chinese => Ok(1), Asset::English => Err(first), _ => Err(later) } });
+    assert(inputs matches Err(e) && e == first);
+    let p = Package { chinese: 1u8, english: 2u8, attribution: 3u8, license: 4u8 };
+    let writes = write_package(p, |item: Asset, data: u8| -> (r: Result<(), u8>)
+        ensures r == if (item is Chinese && data == 1) || (item is English && data == 2) {
+            Ok::<(), u8>(())
+        } else if item is Attribution && data == 3 { Err(first) } else { Err(later) },
+    {
+        match item {
+            Asset::Chinese if data == 1 => Ok(()),
+            Asset::English if data == 2 => Ok(()),
+            Asset::Attribution if data == 3 => Err(first),
+            _ => Err(later),
+        }
+    });
+    assert(writes == Err::<(), u8>(first));
+}
+
+#[cfg(verus_keep_ghost)]
 fn hosted_publication_follows_observed_refs_and_diff(current: bool, existing: bool, code: i32) {
     let base = publish_rules::publication_base(current, existing);
     if !current { assert(base is Stale); }
@@ -605,6 +657,192 @@ fn expectations_have_a_real_failure_branch() { expect_true(false); }
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn publication_prepares_both_locales_before_checkout_and_writes_each_exact_asset() {
+    use chrono_instructions::CliOutput;
+    use publish_rules::{GitResult, run};
+    use std::{
+        cell::Cell,
+        env::VarError,
+        ffi::OsStr,
+        io,
+        process::{ExitCode, Termination},
+    };
+
+    let sequence = [
+        "publish-rules",
+        "publish-rules --locale en",
+        "docs/licenses/methodology-attribution.md",
+        "docs/licenses/trureturing-Apache-2.0.txt",
+        "ls-remote",
+        "ls-remote",
+        "switch",
+        "rules.json",
+        "rules.en.json",
+        "methodology-attribution.md",
+        "trureturing-Apache-2.0.txt",
+        "add",
+        "diff",
+        "-c",
+        "push",
+    ];
+    for stop in [
+        None,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(7),
+        Some(8),
+        Some(9),
+        Some(10),
+        Some(14),
+    ] {
+        let offset = Cell::new(0);
+        let visit = |op: &str| {
+            let i = offset.get();
+            assert_eq!(op, sequence[i]);
+            offset.set(i + 1);
+            if Some(i) == stop {
+                Err(io::Error::other(op.to_owned()))
+            } else {
+                Ok(i)
+            }
+        };
+        let result = run(
+            Ok("checked".into()),
+            |args| {
+                let command = match args {
+                    [op] if op == OsStr::new("publish-rules") => "publish-rules",
+                    [op, flag, lang]
+                        if op == OsStr::new("publish-rules")
+                            && flag == OsStr::new("--locale")
+                            && lang == OsStr::new("en") =>
+                    {
+                        "publish-rules --locale en"
+                    }
+                    _ => panic!("unexpected arguments {args:?}"),
+                };
+                match visit(command) {
+                    Ok(i) => CliOutput {
+                        exit_code: 0,
+                        stdout: ["中", "EN"][i].into(),
+                        stderr: String::new(),
+                    },
+                    Err(e) => CliOutput {
+                        exit_code: 7,
+                        stdout: "unused".into(),
+                        stderr: e.to_string(),
+                    },
+                }
+            },
+            |path| Ok(vec![0xff, visit(path.to_str().unwrap())? as u8]),
+            |args| {
+                let i = visit(args[0])?;
+                Ok(GitResult {
+                    code: i32::from(args[0] == "diff"),
+                    stdout: if i == 4 {
+                        "checked".into()
+                    } else {
+                        String::new()
+                    },
+                })
+            },
+            |path, data| {
+                let bytes: &[u8] = match path {
+                    "rules.json" => "中".as_bytes(),
+                    "rules.en.json" => b"EN",
+                    "methodology-attribution.md" => &[0xff, 2],
+                    "trureturing-Apache-2.0.txt" => &[0xff, 3],
+                    _ => panic!("unexpected output {path}"),
+                };
+                assert_eq!(data, bytes);
+                visit(path)?;
+                Ok(())
+            },
+        );
+        if let Some(i) = stop {
+            assert_eq!(offset.get(), i + 1);
+            assert_eq!(result.unwrap_err().to_string(), sequence[i]);
+        } else {
+            assert_eq!(offset.get(), sequence.len());
+            assert_eq!(result.report(), ExitCode::SUCCESS);
+        }
+    }
+    let missing = run(
+        Err(VarError::NotPresent),
+        |_| panic!("generated without source"),
+        |_| panic!("read without source"),
+        |_| panic!("invoked Git without source"),
+        |_, _| panic!("wrote without source"),
+    );
+    assert!(missing.as_ref().unwrap_err().is::<VarError>());
+    assert_eq!(missing.report(), ExitCode::FAILURE);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn publication_aborts_on_the_first_failed_git_or_staging_operation() {
+    use publish_rules::{GitResult, publish};
+    use std::{cell::RefCell, io};
+
+    for existing in [false, true] {
+        let mut expected = vec!["ls-remote", "ls-remote"];
+        if existing {
+            expected.push("fetch");
+        }
+        expected.extend(["switch", "stage", "add", "diff", "-c", "push"]);
+        for stop in 0..expected.len() {
+            for transport in [false, true] {
+                let calls = RefCell::new(Vec::new());
+                let visit = |op: &str| {
+                    let mut calls = calls.borrow_mut();
+                    calls.push(op.to_string());
+                    calls.len() == stop + 1
+                };
+                let error = publish(
+                    "checked",
+                    |args| {
+                        if visit(args[0]) {
+                            if transport {
+                                return Err(io::Error::other("transport"));
+                            }
+                            return Ok(GitResult {
+                                code: 73,
+                                stdout: "checked".into(),
+                            });
+                        }
+                        let stdout = match args {
+                            ["ls-remote", "origin", "refs/heads/dev"] => "checked",
+                            ["ls-remote", "--heads", ..] if existing => "published",
+                            _ => "",
+                        };
+                        Ok(GitResult {
+                            code: i32::from(args[0] == "diff"),
+                            stdout: stdout.into(),
+                        })
+                    },
+                    || {
+                        if visit("stage") {
+                            return Err(io::Error::other("stage"));
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap_err();
+                let reason = match expected[stop] {
+                    "stage" => "stage",
+                    _ if transport => "transport",
+                    _ => "git exited with 73",
+                };
+                assert_eq!(error.to_string(), reason);
+                assert_eq!(&*calls.borrow(), &expected[..=stop]);
+            }
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn checked_rule_publication_does_not_push_stale_unchanged_or_failed_data() {
     use publish_rules::{GitResult, publish};
     // Each invocation supplies the actual command boundary. The test never runs Git.
@@ -615,12 +853,12 @@ fn checked_rule_publication_does_not_push_stale_unchanged_or_failed_data() {
         ("checked", true, 0, true, false, true),
         ("checked", true, 128, true, false, false),
     ] {
-        let mut calls = Vec::new();
+        let calls = std::cell::RefCell::new(Vec::new());
         let mut staged = false;
         let result = publish(
             "checked",
             |args| {
-                calls.push(args.to_vec().join(" "));
+                calls.borrow_mut().push(args.to_vec().join(" "));
                 let (code, stdout) = match args {
                     ["ls-remote", "origin", "refs/heads/dev"] => {
                         (0, format!("{dev}\trefs/heads/dev\n"))
@@ -670,7 +908,7 @@ fn checked_rule_publication_does_not_push_stale_unchanged_or_failed_data() {
                 expected.extend(["-c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m Publish rules from checked", "push origin HEAD:refs/heads/published-rules"]);
             }
         }
-        assert_eq!(calls, expected);
+        assert_eq!(calls.into_inner(), expected);
     }
 }
 
