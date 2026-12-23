@@ -2156,6 +2156,200 @@ fn a_busy_checkout_leaves_an_independent_host_available() {
 }
 
 #[test]
+fn a_replaced_backup_is_not_reported_as_the_recovery_copy() {
+    use std::os::unix::fs::MetadataExt;
+    thread_local! {
+        static ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+    fn change(point: &str) {
+        if point == "published-5" {
+            let root = ROOT.with_borrow_mut(|slot| slot.take().unwrap());
+            let stage = staging_path(&root);
+            let backup = stage.join("original-3");
+            fs::rename(&backup, stage.join("moved")).unwrap();
+            fs::copy(stage.join("moved"), &backup).unwrap();
+            fs::write(root.join("CLAUDE.md"), b"new owner").unwrap();
+        }
+    }
+    let host = Host::new();
+    host.write("CLAUDE.md", "original");
+    let root = host.root.canonicalize().unwrap();
+    ROOT.with_borrow_mut(|slot| *slot = Some(root.clone()));
+    let error =
+        test_support::init_with_checkpoint(&root, &host.method, &host.context, change).unwrap_err();
+    let stage = staging_path(&root);
+    assert_eq!(host.read("CLAUDE.md"), b"new owner");
+    assert_eq!(fs::read(stage.join("original-3")).unwrap(), b"original");
+    assert_eq!(fs::read(stage.join("moved")).unwrap(), b"original");
+    assert_ne!(
+        fs::metadata(stage.join("moved")).unwrap().ino(),
+        fs::metadata(stage.join("original-3")).unwrap().ino()
+    );
+    assert!(
+        error.ends_with(&format!("original staging retained at {}", stage.display())),
+        "{error}"
+    );
+    assert!(!error.contains("original retained at "), "{error}");
+}
+
+#[test]
+fn cleanup_does_not_remove_an_independent_directory_at_the_staging_path() {
+    thread_local! {
+        static ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+    fn swap(point: &str) {
+        if point == "published-5" {
+            let root = ROOT.with_borrow_mut(|slot| slot.take().unwrap());
+            let stage = staging_path(&root);
+            fs::rename(&stage, root.parent().unwrap().join("saved-stage")).unwrap();
+            fs::create_dir(&stage).unwrap();
+            fs::write(stage.join("independent"), b"not ours").unwrap();
+            if root
+                .parent()
+                .unwrap()
+                .join("saved-stage/original-3")
+                .is_file()
+            {
+                fs::write(root.join("CLAUDE.md"), b"new owner").unwrap();
+            }
+            ROOT.with_borrow_mut(|slot| *slot = Some(stage));
+        }
+    }
+    let host = Host::new();
+    let root = host.root.canonicalize().unwrap();
+    ROOT.with_borrow_mut(|slot| *slot = Some(root.clone()));
+    let result = test_support::init_with_checkpoint(&root, &host.method, &host.context, swap);
+    let path = ROOT.with_borrow_mut(|slot| slot.take().unwrap());
+    assert!(root.join(MANIFEST).is_file());
+    assert_eq!(
+        fs::read(path.join("independent")).ok().as_deref(),
+        Some(&b"not ours"[..]),
+        "replacement removed, publication result {result:?}"
+    );
+    let error = result.unwrap_err();
+    assert!(
+        error.starts_with("instructions published; temporary cleanup failed:"),
+        "{error}"
+    );
+    assert!(error.contains(&path.display().to_string()), "{error}");
+
+    // If settlement also fails, the old name no longer proves the recovery location.
+    let host = Host::new();
+    host.write("CLAUDE.md", "original");
+    let root = host.root.canonicalize().unwrap();
+    ROOT.with_borrow_mut(|slot| *slot = Some(root.clone()));
+    let error =
+        test_support::init_with_checkpoint(&root, &host.method, &host.context, swap).unwrap_err();
+    let path = ROOT.with_borrow_mut(|slot| slot.take().unwrap());
+    assert_eq!(host.read("CLAUDE.md"), b"new owner");
+    assert_eq!(
+        fs::read(root.parent().unwrap().join("saved-stage/original-3")).unwrap(),
+        b"original"
+    );
+    assert_eq!(fs::read(path.join("independent")).unwrap(), b"not ours");
+    assert!(
+        error.contains("original staging location unknown:"),
+        "{error}"
+    );
+    assert!(!error.contains("original staging retained at"), "{error}");
+    assert!(!error.contains("original retained at"), "{error}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn staging_path(root: &Path) -> PathBuf {
+    fs::read_dir(root)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".chrono-instructions-")
+        })
+        .unwrap()
+}
+
+/// Replace only the isolated fixture's staging path, leaving an ordinary
+/// file that cannot be removed by remove_dir_all, even when running as root.
+#[test]
+fn cleanup_failure_after_publication_does_not_undo_the_outputs() {
+    cleanup_failure_at("published-5");
+}
+
+#[test]
+fn cleanup_failure_after_rollback_does_not_replace_the_first_error() {
+    cleanup_failure_at("restored-dir-0");
+}
+
+#[test]
+fn cleanup_failure_before_installation_preserves_the_preparation_error() {
+    cleanup_failure_at("staged-dir-0");
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn cleanup_failure_at(when: &'static str) {
+    thread_local! {
+        static CASE: std::cell::RefCell<Option<(PathBuf, PathBuf, &'static str)>> = const { std::cell::RefCell::new(None) };
+    }
+    fn interfere(point: &str) {
+        CASE.with_borrow_mut(|case| {
+            let Some((root, method, when)) = case.as_ref() else {
+                return;
+            };
+            if *when == "restored-dir-0" && point == "published-5" {
+                fs::write(method, b"independent edit").unwrap();
+            }
+            if *when != point {
+                return;
+            }
+            let stage = staging_path(root);
+            fs::rename(&stage, root.parent().unwrap().join("saved-stage")).unwrap();
+            fs::write(stage, b"independent replacement").unwrap();
+            case.take();
+        });
+    }
+
+    let host = Host::new();
+    let root = host.root.canonicalize().unwrap();
+    CASE.with_borrow_mut(|c| *c = Some((root.clone(), host.method.clone(), when)));
+    let error = test_support::init_with_checkpoint(&root, &host.method, &host.context, interfere)
+        .unwrap_err();
+    assert!(CASE.with_borrow(Option::is_none), "{when}: {error}");
+    let replacement = staging_path(&root);
+    assert_eq!(fs::read(&replacement).unwrap(), b"independent replacement");
+    if when == "published-5" {
+        assert!(
+            error.starts_with("instructions published; temporary cleanup failed:"),
+            "{error}"
+        );
+        assert!(root.join(MANIFEST).is_file());
+        assert_alias(&host);
+    } else {
+        assert!(!root.join(MANIFEST).exists());
+        assert!(!root.join(".chrono-harness").exists());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        let (first, cleanup) = error
+            .split_once("; temporary cleanup failed:")
+            .unwrap_or_else(|| panic!("{when}: lost cleanup failure: {error}"));
+        assert!(!cleanup.is_empty());
+        if when == "restored-dir-0" {
+            assert!(
+                first.contains("external input changed after preparation; published="),
+                "{error}"
+            );
+            assert!(first.ends_with("unrestored=[]"), "{error}");
+            assert_eq!(fs::read(&host.method).unwrap(), b"independent edit");
+        } else {
+            assert!(
+                first.starts_with(&replacement.join("dir-1").display().to_string()),
+                "{error}"
+            );
+            assert!(!first.contains("published="));
+        }
+    }
+}
+
+#[test]
 fn completed_generation_and_noop_leave_only_host_inputs_and_guides() {
     let host = Host::new();
     host.init().unwrap();
