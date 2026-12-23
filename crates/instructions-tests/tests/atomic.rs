@@ -5,6 +5,69 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn stop_at_the_first_rejected_row() {
+    use policy::catalog::{in_order, prefix};
+    let rows = [8u8, 7u8, 6u8];
+    let visit = |_: u8, i: usize, row: &u8| -> (r: Result<u8, usize>)
+        ensures r == if *row == 8 { Ok(*row) } else { Err(i) },
+    { if *row == 8 { Ok(*row) } else { Err(i) } };
+    let result = in_order(&rows, 0u8, visit);
+    proof {
+        let states = choose|states: Seq<u8>| #[trigger] prefix(rows@, 0u8, &visit, states) &&
+            match result {
+                Ok(done) => states.len() == rows.len()+1 && done == states.last(),
+                Err(e) => {
+                    let i = states.len()-1;
+                    i < rows.len() && visit.ensures((states.last(), i as usize, &rows@[i]), Err::<u8,usize>(e))
+                },
+            };
+        assert forall|j:int| 0 <= j < states.len()-1 implies *#[trigger] &rows@[j] == 8 by {
+            assert(visit.ensures((states[j], j as usize, &rows@[j]), Ok::<u8,usize>(states[j+1])));
+        }
+        assert(rows@[1] == 7);
+        assert(states.len() <= 2);
+    }
+    assert(result == Err::<u8, usize>(1usize));
+}
+
+fn title_failure_precedes_missing_skill(output: &policy::catalog::Output)
+    requires output.title.is_some(), output.format is Skill, output.skill.is_none(),
+{
+    use policy::catalog::{MetadataError, Skill};
+    let title = |t: &String| -> (r: Result<(),String>) ensures r == Err::<(),String>(*t),
+        { Err(t.clone()) };
+    let skill = |_: &Skill| -> (r: Result<(),String>) ensures r.is_ok(), { Ok(()) };
+    let result = output.metadata(title, skill);
+    assert(result == Err::<(),MetadataError>(MetadataError::Invalid(output.title->Some_0)));
+}
+
+fn no_description_cannot_yield_an_owned_body(name: &[u8], body: &str) {
+    use policy::catalog::{SkillLines, skill_body};
+    let lines = SkillLines { opening: Some("---"), name: Some(name), description: None,
+        closing: Some("---"), rest: Some(body) };
+    let parse = |_: &[u8]| -> (r: bool) ensures r, { true };
+    let result = skill_body(lines, parse);
+    assert(result.is_none());
+}
+
+fn a_plain_output_keeps_every_body_byte(output: &policy::catalog::Output, body: &str)
+    requires output.title.is_none(), output.skill.is_none(),
+{
+    use vstd::utf8::encode_utf8;
+    let header = |_: &policy::catalog::Skill| { String::new() };
+    let out = output.full_output("notice", body, "begin", "end", header);
+    assert(out@ == encode_utf8(Seq::<char>::empty()) + encode_utf8("begin"@) + seq![10u8]
+        + encode_utf8("notice"@) + seq![10u8, 10u8] + encode_utf8(body@)
+        + seq![10u8] + encode_utf8("end"@) + seq![10u8]);
+}
+
+fn validation_includes_the_unselected_tail(catalog: &policy::catalog::Catalog)
+    requires catalog.atoms.len() == 3,
+{
+    let ids = catalog.all_atom_ids();
+    assert(ids@ == seq![&catalog.atoms@[0].id, &catalog.atoms@[1].id, &catalog.atoms@[2].id]);
+}
+
 fn all_file_paths_include_later_translations(catalog: &policy::catalog::Catalog)
     requires vstd::laws_cmp::obeys_cmp::<&String>(), catalog.atoms.len() == 1,
         catalog.atoms@[0].variants.len() == 3,
@@ -726,6 +789,116 @@ fn invalid_skill_metadata_and_format_bindings_fail_without_writes() {
             .unwrap_or_else(|| panic!("{pointer}")) = v;
         put(&host, MANIFEST, &m);
         fails_unchanged(&host, "output skill");
+    }
+}
+
+#[test]
+fn output_admission_reports_the_first_row_before_catalog_and_ownership() {
+    let host = fixture();
+    let mut plan = value(&host, MANIFEST);
+    let mut cat = value(&host, CATALOG);
+    add_skill(&mut plan);
+    plan["outputs"][2]["skill"] = Value::Null;
+    let doc = &mut plan["outputs"][1];
+    doc["id"] = json!("root");
+    doc["path"] = json!("CLAUDE.md");
+    doc["roots"] = json!([]);
+    doc["title"] = json!("bad\ntitle");
+    cat["locales"][1]["id"] = cat["locales"][0]["id"].clone();
+    cat["atoms"][1]["id"] = json!("base");
+    put(&host, CATALOG, &cat);
+    for (expected, key, replacement) in [
+        ("duplicate output ID root", "id", json!("doc")),
+        (
+            "duplicate output path CLAUDE.md",
+            "path",
+            json!("docs/nested/guide.md"),
+        ),
+        (
+            "output doc: roots must not be empty",
+            "roots",
+            json!(["top"]),
+        ),
+        (
+            "output doc: title must be nonempty",
+            "title",
+            json!("Guide"),
+        ),
+    ] {
+        put(&host, MANIFEST, &plan);
+        fails_unchanged(&host, expected);
+        plan["outputs"][1][key] = replacement;
+    }
+    put(&host, MANIFEST, &plan);
+    fails_unchanged(&host, "output skill: missing skill metadata");
+    plan["outputs"].as_array_mut().unwrap().pop();
+    plan["outputs"][0]["format"] = json!("markdown");
+    put(&host, MANIFEST, &plan);
+    fails_unchanged(&host, "CLAUDE.md is reserved for root-guide");
+    plan["outputs"][0]["path"] = json!("elsewhere.md");
+    put(&host, MANIFEST, &plan);
+    fails_unchanged(&host, "exactly one root-guide");
+    plan["outputs"][0]["format"] = json!("root-guide");
+    put(&host, MANIFEST, &plan);
+    fails_unchanged(&host, "root-guide path must be CLAUDE.md");
+    plan["outputs"][0]["path"] = json!("CLAUDE.md");
+    put(&host, MANIFEST, &plan);
+    fails_unchanged(&host, "duplicate locale");
+    cat["locales"][1]["id"] = json!("en");
+    put(&host, CATALOG, &cat);
+    fails_unchanged(&host, "duplicate atom base");
+}
+
+#[test]
+fn complete_outputs_preserve_title_bytes_and_require_both_scalar_fields() {
+    let host = fixture();
+    let mut plan = value(&host, MANIFEST);
+    add_skill(&mut plan);
+    plan["outputs"][0]["title"] = json!("Main");
+    plan["outputs"][1]["title"] = json!("检查");
+    plan["outputs"][2]["skill"]["description"] = json!("Repair now");
+    plan["outputs"].as_array_mut().unwrap().swap(0, 2);
+    put(&host, MANIFEST, &plan);
+    let mut cat = value(&host, CATALOG);
+    cat["locales"][1]["projection_notice"] = json!("Notice");
+    put(&host, CATALOG, &cat);
+    generate(&host.root).unwrap();
+    let path = "skills/repair/SKILL.md";
+    let skill = concat!(
+        "---\nname: \"repair\"\ndescription: \"Repair now\"\n---\n",
+        "<!-- chrono-instructions:output producer=chrono-instructions id=skill format=skill begin -->\n",
+        "Notice\n\nbase\r\n\n\nleft\n",
+        "<!-- chrono-instructions:output producer=chrono-instructions id=skill format=skill end -->\n",
+    );
+    assert_eq!(host.read(path), skill.as_bytes());
+    assert_eq!(host.read("docs/nested/guide.md"), concat!(
+        "<!-- chrono-instructions:output producer=chrono-instructions id=doc format=markdown begin -->\n",
+        "Notice\n\n# 检查\n\nbase\r\n\n\nright\n\nleft\n\ntop\n",
+        "<!-- chrono-instructions:output producer=chrono-instructions id=doc format=markdown end -->\n",
+    ).as_bytes());
+    assert!(
+        String::from_utf8(host.read("CLAUDE.md"))
+            .unwrap()
+            .contains("\n\n# Main\n\nbase\r\n")
+    );
+    assert!(generate(&host.root).unwrap().is_empty());
+    cat["atoms"][0]["variants"][0]["source"]["text"] = json!("pending root edit");
+    put(&host, CATALOG, &cat);
+    for (old, new) in [
+        ("\"Repair now\"", "null"),
+        (
+            "name: \"repair\"\ndescription: \"Repair now\"",
+            "description: \"Repair now\"\nname: \"repair\"",
+        ),
+        ("description: ", "name: "),
+        ("\n---\n", "\n...\n"),
+        ("Notice", "Notice <!-- chrono-instructions:extra -->"),
+    ] {
+        host.write(path, skill.replacen(old, new, 1));
+        fails_unchanged(
+            &host,
+            "output skill (skills/repair/SKILL.md): unowned or malformed",
+        );
     }
 }
 

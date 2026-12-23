@@ -135,10 +135,11 @@ pub(crate) fn skill_description(single_line: bool, length: usize, has_angle: boo
     single_line && length <= 1024 && !has_angle
 }
 
-pub(crate) fn section_depth(previous: u8, depth: u8) -> (accepted: bool)
-    ensures accepted == (1 <= depth <= 6 && depth as int <= previous as int + 1),
+pub(crate) fn section_depth(previous: u8, depth: u8) -> (next: Option<u8>)
+    ensures next == if 1 <= depth <= 6 && depth as int <= previous as int + 1 { Some(depth) } else { None },
 {
-    1 <= depth && depth <= 6 && (depth as u16) <= previous as u16 + 1
+    if 1 <= depth && depth <= 6 && (depth as u16) <= previous as u16 + 1 { Some(depth) }
+    else { None }
 }
 
 pub(crate) fn rendered_depth(depth: u8, has_title: bool) -> (effective: Option<u8>)
@@ -612,7 +613,6 @@ pub(super) struct Manifest {
 pub(crate) struct Output {
     pub id: String,
     pub path: String,
-    #[cfg(not(verus_keep_ghost))]
     pub format: Format,
     pub locale: String,
     pub roots: Vec<String>,
@@ -626,15 +626,17 @@ pub(crate) struct Output {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub title: Option<String>,
-    #[cfg(not(verus_keep_ghost))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub skill: Option<Skill>,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub(super) enum Format {
+#[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(rename_all = "kebab-case"))]
+pub(crate) enum Format {
     RootGuide,
     Markdown,
     Skill,
@@ -651,10 +653,9 @@ impl Format {
     }
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Skill {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub(crate) struct Skill {
     pub name: String,
     pub description: String,
 }
@@ -1096,7 +1097,7 @@ impl Skill {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Manifest {
-    // verus-boundary 0e3dd56754ac71516f455ab213ab0b20f42bd3ffcb6e7004f51565b2a39bd316 Read Serde output records for manifest_schema, output, skill_path, root_output and finish_roots.
+    // verus-boundary 0f600a0a100d5eaf2eba60a689466027c21ec9072b9ef60747986c620e8b99bb Supply identity, title, skill and path observations to in_order, output, metadata, root_output and finish_roots.
     pub fn validate(&self) -> Result<(), String> {
         if !manifest_schema(
             self.schema_version,
@@ -1106,67 +1107,73 @@ impl Manifest {
         ) {
             return Err("unsupported registration: expected schema 2 / chrono-instructions / atomic-rules/relative-alias/v3".into());
         }
-        let mut ids = BTreeSet::new();
-        let mut paths = BTreeSet::new();
-        let mut roots = 0;
-        for output in &self.outputs {
-            identity(&output.id)?;
-            catalog_admission::output(
-                &mut ids,
-                &mut paths,
-                &output.id,
-                &output.path,
-                output.roots.len(),
-            )
-            .map_err(|e| match e {
-                OutputError::DuplicateId => format!("duplicate output ID {}", output.id),
-                OutputError::DuplicatePath => format!("duplicate output path {}", output.path),
-                OutputError::EmptyRoots => format!("output {}: roots must not be empty", output.id),
-            })?;
-            if let Some(title) = &output.title {
-                if !single_line(title) {
-                    return Err(format!(
-                        "output {}: title must be nonempty single-line text",
-                        output.id
-                    ));
-                }
-                content_valid(title)?;
-            }
-            match (&output.format, &output.skill) {
-                (Format::Skill, Some(skill)) => {
-                    skill
-                        .validate()
-                        .map_err(|e| format!("output {}: {e}", output.id))?;
-                    let path = Path::new(&output.path);
-                    if !skill_path(
-                        path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md"),
-                        path.parent()
-                            .and_then(|p| p.file_name())
-                            .and_then(|s| s.to_str())
-                            == Some(&skill.name),
-                    ) {
-                        return Err(format!(
-                            "output {}: skill path must end in {}/SKILL.md",
-                            output.id, skill.name
-                        ));
+        let (_, _, roots) = in_order(
+            &self.outputs,
+            (BTreeSet::new(), BTreeSet::new(), 0usize),
+            |(mut ids, mut paths, roots), _, output| {
+                identity(&output.id)?;
+                catalog_admission::output(
+                    &mut ids,
+                    &mut paths,
+                    &output.id,
+                    &output.path,
+                    output.roots.len(),
+                )
+                .map_err(|e| match e {
+                    OutputError::DuplicateId => format!("duplicate output ID {}", output.id),
+                    OutputError::DuplicatePath => format!("duplicate output path {}", output.path),
+                    OutputError::EmptyRoots => {
+                        format!("output {}: roots must not be empty", output.id)
                     }
-                }
-                (Format::Skill, None) => {
-                    return Err(format!("output {}: missing skill metadata", output.id));
-                }
-                (_, Some(_)) => {
-                    return Err(format!(
-                        "output {}: only skill format accepts skill metadata",
-                        output.id
-                    ));
-                }
-                _ => {}
-            }
-            roots += usize::from(catalog_admission::root_output(
-                output.format == Format::RootGuide,
-                output.path.as_bytes(),
-            )?);
-        }
+                })?;
+                output
+                    .metadata(
+                        |title| {
+                            if !single_line(title) {
+                                return Err(format!(
+                                    "output {}: title must be nonempty single-line text",
+                                    output.id
+                                ));
+                            }
+                            content_valid(title)
+                        },
+                        |skill| {
+                            skill
+                                .validate()
+                                .map_err(|e| format!("output {}: {e}", output.id))?;
+                            let path = Path::new(&output.path);
+                            if !skill_path(
+                                path.file_name().and_then(|s| s.to_str()) == Some("SKILL.md"),
+                                path.parent()
+                                    .and_then(|p| p.file_name())
+                                    .and_then(|s| s.to_str())
+                                    == Some(&skill.name),
+                            ) {
+                                return Err(format!(
+                                    "output {}: skill path must end in {}/SKILL.md",
+                                    output.id, skill.name
+                                ));
+                            }
+                            Ok(())
+                        },
+                    )
+                    .map_err(|error| match error {
+                        MetadataError::Invalid(e) => e,
+                        MetadataError::MissingSkill => {
+                            format!("output {}: missing skill metadata", output.id)
+                        }
+                        MetadataError::ExtraSkill => format!(
+                            "output {}: only skill format accepts skill metadata",
+                            output.id
+                        ),
+                    })?;
+                let root = catalog_admission::root_output(
+                    output.format == Format::RootGuide,
+                    output.path.as_bytes(),
+                )?;
+                Ok::<_, String>((ids, paths, count_root(roots, root)))
+            },
+        )?;
         catalog_admission::finish_roots(roots).map_err(str::to_owned)
     }
     // verus-boundary 9999be70f8fc2662d3c859b589daadacb727a2fab103f077be6498edf2a40495 Borrow the root record from a validated host manifest.
@@ -1179,13 +1186,12 @@ impl Manifest {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Catalog {
-    // verus-boundary 3ddfd4560f6ad5feb4de3504ba53c56d433eefd31274477dab7644c7e3e0e093 Traverse Serde rows using locale, variant, register_atom, walk, layout_allowed and section_depth.
+    // verus-boundary ed34d3b803be3e2dbb3b00a19368008ba34d2c79f6bb9c7f353a5d4605bac1df Supply native text observations to in_order, locale, variant, register_atom, all_atom_ids, walk and layout checks.
     pub fn validate(&self) -> Result<(), String> {
         if !catalog_schema(self.schema_version) {
             return Err("unsupported catalog schema_version (expected 1)".into());
         }
-        let mut locales = BTreeSet::new();
-        for locale in &self.locales {
+        let locales = in_order(&self.locales, BTreeSet::new(), |mut locales, _, locale| {
             identity(&locale.id)?;
             catalog_admission::locale(
                 &mut locales,
@@ -1199,31 +1205,35 @@ impl Catalog {
             })?;
             content_valid(&locale.root_frame)?;
             content_valid(&locale.projection_notice)?;
-        }
-        let mut atoms = BTreeMap::new();
-        for atom in &self.atoms {
+            Ok::<_, String>(locales)
+        })?;
+        let atoms = in_order(&self.atoms, BTreeMap::new(), |mut atoms, _, atom| {
             identity(&atom.id)?;
             if !catalog_admission::register_atom(&mut atoms, &atom.id, atom) {
                 return Err(format!("duplicate atom {}", atom.id));
             }
-            let mut variants = BTreeSet::new();
-            for variant in &atom.variants {
-                catalog_admission::variant(&locales, &mut variants, &variant.locale).map_err(
-                    |e| match e {
-                        VariantError::Unregistered => {
-                            format!("atom {}: unregistered locale {}", atom.id, variant.locale)
-                        }
-                        VariantError::Duplicate => {
-                            format!("atom {}: duplicate variant {}", atom.id, variant.locale)
-                        }
-                    },
-                )?;
-            }
-        }
-        let roots: Vec<_> = self.atoms.iter().map(|atom| &atom.id).collect();
+            in_order(
+                &atom.variants,
+                BTreeSet::new(),
+                |mut variants, _, variant| {
+                    catalog_admission::variant(&locales, &mut variants, &variant.locale).map_err(
+                        |e| match e {
+                            VariantError::Unregistered => {
+                                format!("atom {}: unregistered locale {}", atom.id, variant.locale)
+                            }
+                            VariantError::Duplicate => {
+                                format!("atom {}: duplicate variant {}", atom.id, variant.locale)
+                            }
+                        },
+                    )?;
+                    Ok::<_, String>(variants)
+                },
+            )?;
+            Ok::<_, String>(atoms)
+        })?;
+        let roots = self.all_atom_ids();
         walk(&atoms, &roots).map_err(WalkError::diagnostic)?;
-        let mut layouts = BTreeSet::new();
-        for layout in &self.layouts {
+        in_order(&self.layouts, BTreeSet::new(), |mut layouts, _, layout| {
             identity(&layout.id)?;
             layout_allowed(layouts.insert(&layout.id), layout.sections.len()).map_err(
                 |reason| {
@@ -1234,43 +1244,45 @@ impl Catalog {
                     }
                 },
             )?;
-            let mut previous_depth = 0;
-            let mut placed = BTreeSet::new();
-            for (index, section) in layout.sections.iter().enumerate() {
-                let at = format!("layout {} section {}", layout.id, index + 1);
-                if !section_depth(previous_depth, section.depth) {
-                    return Err(format!(
-                        "{at}: depth must be 1..6, start at 1 and increase by at most 1"
-                    ));
-                }
-                previous_depth = section.depth;
-                let mut titles = BTreeSet::new();
-                for title in &section.titles {
-                    catalog_admission::variant(&locales, &mut titles, &title.locale).map_err(
-                        |error| match error {
-                            VariantError::Unregistered => {
-                                format!("{at}: unregistered title locale {}", title.locale)
-                            }
-                            VariantError::Duplicate => {
-                                format!("{at}: duplicate title locale {}", title.locale)
-                            }
-                        },
-                    )?;
-                    if !single_line(&title.text) {
-                        return Err(format!("{at}: title must be nonempty single-line text"));
-                    }
-                    content_valid(&title.text).map_err(|e| format!("{at}: {e}"))?;
-                }
-                for id in &section.atoms {
-                    if !atoms.contains_key(&id) {
-                        return Err(format!("{at}: unknown atom {id}"));
-                    }
-                    if !placed.insert(id) {
-                        return Err(format!("{at}: duplicate placement {id}"));
-                    }
-                }
-            }
-        }
+            in_order(
+                &layout.sections,
+                (0u8, BTreeSet::new()),
+                |(previous_depth, placed), index, section| {
+                    let at = format!("layout {} section {}", layout.id, index + 1);
+                    let Some(depth) = section_depth(previous_depth, section.depth) else {
+                        return Err(format!(
+                            "{at}: depth must be 1..6, start at 1 and increase by at most 1"
+                        ));
+                    };
+                    in_order(&section.titles, BTreeSet::new(), |mut titles, _, title| {
+                        catalog_admission::variant(&locales, &mut titles, &title.locale).map_err(
+                            |error| match error {
+                                VariantError::Unregistered => {
+                                    format!("{at}: unregistered title locale {}", title.locale)
+                                }
+                                VariantError::Duplicate => {
+                                    format!("{at}: duplicate title locale {}", title.locale)
+                                }
+                            },
+                        )?;
+                        if !single_line(&title.text) {
+                            return Err(format!("{at}: title must be nonempty single-line text"));
+                        }
+                        content_valid(&title.text).map_err(|e| format!("{at}: {e}"))?;
+                        Ok::<_, String>(titles)
+                    })?;
+                    let placed = in_order(&section.atoms, placed, |mut placed, _, id| {
+                        placement(&atoms, &mut placed, id).map_err(|error| match error {
+                            PlacementError::Unknown => format!("{at}: unknown atom {id}"),
+                            PlacementError::Repeated => format!("{at}: duplicate placement {id}"),
+                        })?;
+                        Ok::<_, String>(placed)
+                    })?;
+                    Ok::<_, String>((depth, placed))
+                },
+            )?;
+            Ok::<_, String>(layouts)
+        })?;
         Ok(())
     }
     // verus-boundary 26025b507ee6f49ba554b342f696f896e8671c79921852678ac5e5726587a839 Supply registered UTF-8 files and diagnostics to resolve_bodies, then render the named layout and titles.
@@ -1406,26 +1418,17 @@ impl Output {
             self.format.label()
         )
     }
-    // verus-boundary 78d5b18941d7dd11309f74a1efed858a5ae5da31c85f3a18d9b64198f908d70b Format optional Markdown title and body.
-    pub fn title_body(&self, body: &str) -> String {
-        match &self.title {
-            Some(title) => format!("# {title}\n\n{body}"),
-            None => body.into(),
-        }
-    }
-    // verus-boundary 6d1c22cf858b989a8c2040ce33e08b83a82523c3a3bf9194ae842158295e626b Assemble UTF-8 projection bytes including the optional YAML header.
+    // verus-boundary eefdd593df47791a6408ddc8ae50ca380b381c44eddbf9ec49f545b9222865ac Supply marker strings and the YAML encoder to full_output.
     pub fn projection(&self, notice: &str, body: &str) -> Vec<u8> {
-        format!(
-            "{}{}\n{}\n\n{}\n{}\n",
-            self.skill.as_ref().map_or(String::new(), Skill::header),
-            self.marker("begin"),
+        self.full_output(
             notice,
-            self.title_body(body),
-            self.marker("end")
+            body,
+            &self.marker("begin"),
+            &self.marker("end"),
+            Skill::header,
         )
-        .into_bytes()
     }
-    // verus-boundary 46f2fa208892b35fbf58a99fbee68ac4ebd38fbc0c00b68ab9733b8836ca2bea Decode the UTF-8 and JSON scalar header and pass marker observations to owned_projection.
+    // verus-boundary a04ebc1f932f332bb0fa4912135526b3c2fc7e119851f346c06f0aab5c00c9d7 Split UTF-8 lines and supply JSON string decoding to skill_body and marker observations to owned_projection.
     pub fn check_owned(&self, bytes: &[u8]) -> Result<(), String> {
         let failure = || {
             format!(
@@ -1437,23 +1440,17 @@ impl Output {
         let body = if self.format == Format::Skill {
             // Accept only the producer's scalar frontmatter shape, retaining YAML at byte zero.
             let mut lines = text.splitn(5, '\n');
-            if lines.next() != Some("---") {
-                return Err(failure());
-            }
-            let name = lines
-                .next()
-                .and_then(|s| s.strip_prefix("name: "))
-                .ok_or_else(failure)?;
-            let description = lines
-                .next()
-                .and_then(|s| s.strip_prefix("description: "))
-                .ok_or_else(failure)?;
-            let _: String = serde_json::from_str(name).map_err(|_| failure())?;
-            let _: String = serde_json::from_str(description).map_err(|_| failure())?;
-            if lines.next() != Some("---") {
-                return Err(failure());
-            }
-            lines.next().ok_or_else(failure)?
+            skill_body(
+                SkillLines {
+                    opening: lines.next(),
+                    name: lines.next().map(str::as_bytes),
+                    description: lines.next().map(str::as_bytes),
+                    closing: lines.next(),
+                    rest: lines.next(),
+                },
+                |bytes| serde_json::from_slice::<String>(bytes).is_ok(),
+            )
+            .ok_or_else(failure)?
         } else {
             text
         };
@@ -1466,4 +1463,309 @@ impl Output {
         }
         Ok(())
     }
+}
+verus! {
+pub(crate) open spec fn titled(title: Option<String>, body: Seq<u8>) -> Seq<u8> {
+    match title {
+        Some(value) => seq![35u8, 32u8] + encode_utf8(value@) + seq![10u8, 10u8] + body,
+        None => body,
+    }
+}
+
+impl Output {
+    /// Append directly to either envelope without normalizing the supplied body.
+    pub(crate) fn title_body(&self, out: &mut Vec<u8>, body: &str)
+        ensures final(out)@ == old(out)@ + titled(self.title, encode_utf8(body@)),
+    {
+        if let Some(title) = &self.title {
+            out.extend_from_slice(&[35u8, 32u8]);
+            out.extend_from_slice(title.as_str().as_bytes());
+            out.extend_from_slice(&[10u8, 10u8]);
+        }
+        out.extend_from_slice(body.as_bytes());
+    }
+
+    /// Only a skill has front matter. Opening and closing markers surround the complete projection.
+    pub(crate) fn full_output<F: Fn(&Skill) -> String>(&self, notice: &str, body: &str,
+        begin: &str, end: &str, encode: F) -> (out: Vec<u8>)
+        requires forall|s: &Skill| encode.requires((s,)),
+        ensures exists|header: String| (
+            match self.skill {
+                Some(s) => encode.ensures((&s,), header),
+                None => header@ == Seq::<char>::empty(),
+            }) && out@ == #[trigger] encode_utf8(header@) + encode_utf8(begin@) + seq![10u8]
+                + encode_utf8(notice@) + seq![10u8, 10u8] + titled(self.title, encode_utf8(body@))
+                + seq![10u8] + encode_utf8(end@) + seq![10u8],
+    {
+        let header = match &self.skill {
+            Some(s) => encode(s),
+            None => String::new(),
+        };
+        let mut out = Vec::new();
+        out.extend_from_slice(header.as_str().as_bytes());
+        assert(out@ == encode_utf8(header@));
+        out.extend_from_slice(begin.as_bytes());
+        out.push(10);
+        out.extend_from_slice(notice.as_bytes());
+        out.extend_from_slice(&[10u8, 10u8]);
+        self.title_body(&mut out, body);
+        out.push(10);
+        out.extend_from_slice(end.as_bytes());
+        out.push(10);
+        out
+    }
+
+    /// The root guide records its inputs before the selected contents.
+    pub(crate) fn guide_block(&self, frame: &str, body: &str, manifest: &str, catalog: &str,
+        context: &str, begin: &[u8], end: &[u8]) -> (out: Vec<u8>)
+        ensures out@ == begin@ + seq![10u8] + encode_utf8(frame@)
+            + encode_utf8("\n\nmanifest: `"@) + encode_utf8(manifest@)
+            + encode_utf8("`\ncatalog: `"@) + encode_utf8(catalog@)
+            + encode_utf8("`\nhost_context: `"@) + encode_utf8(context@)
+            + encode_utf8("`\n\n"@) + titled(self.title, encode_utf8(body@)) + seq![10u8] + end@,
+    {
+        let mut out = Vec::new();
+        out.extend_from_slice(begin);
+        out.push(10);
+        out.extend_from_slice(frame.as_bytes());
+        out.extend_from_slice("\n\nmanifest: `".as_bytes());
+        out.extend_from_slice(manifest.as_bytes());
+        out.extend_from_slice("`\ncatalog: `".as_bytes());
+        out.extend_from_slice(catalog.as_bytes());
+        out.extend_from_slice("`\nhost_context: `".as_bytes());
+        out.extend_from_slice(context.as_bytes());
+        out.extend_from_slice("`\n\n".as_bytes());
+        self.title_body(&mut out, body);
+        out.push(10);
+        out.extend_from_slice(end);
+        out
+    }
+}
+
+/// A skill has exactly four header lines before the marker-bearing remainder.
+/// Splitting at LF and decoding a JSON string stay at the native boundary.
+pub(crate) struct SkillLines<'a> {
+    pub opening: Option<&'a str>,
+    pub name: Option<&'a [u8]>,
+    pub description: Option<&'a [u8]>,
+    pub closing: Option<&'a str>,
+    pub rest: Option<&'a str>,
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn field_result<F: Fn(&[u8]) -> bool>(
+    line: Option<&[u8]>, label: Seq<u8>, parse: &F, ok: bool,
+) -> bool {
+    match line {
+        Some(bytes) if bytes.len() >= label.len() && bytes@.take(label.len() as int) == label =>
+            exists|suffix: &[u8]| #[trigger] parse.ensures((suffix,), ok)
+                && suffix@ == bytes@.skip(label.len() as int),
+        _ => !ok,
+    }
+}
+
+fn scalar<F: Fn(&[u8]) -> bool>(line: Option<&[u8]>, label: &[u8], parse: &F) -> (ok: bool)
+    requires forall|s: &[u8]| parse.requires((s,)),
+    ensures field_result(line, label@, parse, ok),
+{
+    let Some(bytes) = line else { return false; };
+    if bytes.len() < label.len() || !super::verified_bytes::equal(&bytes[..label.len()], label) {
+        return false;
+    }
+    let suffix = &bytes[label.len()..];
+    let ok = parse(suffix);
+    assert(parse.ensures((suffix,), ok));
+    ok
+}
+
+fn delimiter(line: Option<&str>) -> (yes: bool)
+    ensures yes == match line { Some(s) => encode_utf8(s@) == encode_utf8("---"@), None => false },
+{
+    match line { Some(s) => super::verified_bytes::equal(s.as_bytes(), "---".as_bytes()), None => false }
+}
+
+pub(crate) fn skill_body<'a, F: Fn(&[u8]) -> bool>(lines: SkillLines<'a>, parse: F)
+    -> (out: Option<&'a str>)
+    requires forall|s: &[u8]| parse.requires((s,)),
+    ensures ({
+        let name = encode_utf8("name: "@);
+        let desc = encode_utf8("description: "@);
+        if !(lines.opening is Some && encode_utf8(lines.opening->Some_0@) == encode_utf8("---"@)
+            && lines.closing is Some && encode_utf8(lines.closing->Some_0@) == encode_utf8("---"@)) { out.is_none() }
+        else {
+            (field_result(lines.name, name, &parse, true)
+                && field_result(lines.description, desc, &parse, true) && out == lines.rest)
+            || (out.is_none() && (field_result(lines.name, name, &parse, false)
+                || field_result(lines.description, desc, &parse, false)))
+        }
+    }),
+{
+    if !delimiter(lines.opening) || !delimiter(lines.closing) { return None; }
+    if !scalar(lines.name, "name: ".as_bytes(), &parse) { return None; }
+    if !scalar(lines.description, "description: ".as_bytes(), &parse) { return None; }
+    lines.rest
+}
+}
+verus! {
+/// A successful prefix threads exactly the previous row's state into the next one.
+/// Only the proof keeps a history. At runtime the same indexes move between calls.
+#[verifier::prophetic]
+pub(crate) open spec fn prefix<'a, T: 'a, S, E, F: Fn(S, usize, &'a T) -> Result<S,E>>(
+    rows: Seq<T>, start: S, visit: &F, states: Seq<S>,
+) -> bool {
+    &&& 0 < states.len() <= rows.len()+1
+    &&& states[0] == start
+    &&& forall|i:int| 0 <= i < states.len()-1 ==>
+        #[trigger] visit.ensures((states[i], i as usize, &rows[i]), Ok::<S,E>(states[i+1]))
+}
+
+pub(crate) fn in_order<'a, T, S, E, F: Fn(S, usize, &'a T) -> Result<S,E>>(
+    rows: &'a [T], start: S, visit: F,
+) -> (out: Result<S,E>)
+    requires forall|s:S, i:usize, row:&T| visit.requires((s, i, row)),
+    ensures exists|states:Seq<S>| #[trigger] prefix(rows@, start, &visit, states) &&
+        match out {
+            Ok(done) => states.len() == rows.len()+1 && done == states.last(),
+            Err(e) => {
+                let i = states.len()-1;
+                i < rows.len() && visit.ensures((states.last(), i as usize, &rows@[i]), Err::<S,E>(e))
+            },
+        },
+{
+    let ghost mut states = seq![start];
+    let mut state = start;
+    for i in 0..rows.len()
+        invariant
+            states.len() == i+1, states.last() == state, prefix(rows@, start, &visit, states),
+            forall|s:S, j:usize, r:&T| visit.requires((s, j, r)),
+    {
+        let result = visit(state, i, &rows[i]);
+        assert(visit.ensures((state, i, &rows@[i as int]), result));
+        let next = match result {
+            Err(e) => return Err(e),
+            Ok(value) => value,
+        };
+        proof {
+            let old_states = states;
+            states = old_states.push(next);
+            assert forall|j:int| 0 <= j < states.len()-1 implies
+                #[trigger] visit.ensures((states[j], j as usize, &rows@[j]), Ok::<S,E>(states[j+1])) by {
+                if j < i {
+                    assert(visit.ensures((old_states[j], j as usize, &rows@[j]), Ok::<S,E>(old_states[j+1])));
+                }
+            }
+            assert(prefix(rows@, start, &visit, states));
+        }
+        state = next;
+    }
+    Ok(state)
+}
+}
+verus! {
+/// The caller distinguishes zero, one, and multiple roots.
+fn count_root(previous: usize, root: bool) -> (count: usize)
+    ensures count as int == if root && previous < usize::MAX { previous as int + 1 } else { previous as int },
+{
+    if root { previous.saturating_add(1) } else { previous }
+}
+
+pub(crate) enum PlacementError { Unknown, Repeated }
+
+pub(crate) fn placement<'a>(atoms: &BTreeMap<&String, &Atom>, placed: &mut BTreeSet<&'a String>,
+    id: &'a String) -> (out: Result<(), PlacementError>)
+    requires vstd::laws_cmp::obeys_cmp::<&String>(), btree_map_inv(atoms), btree_set_inv(old(placed)),
+    ensures btree_set_inv(final(placed)),
+        final(placed).deep_view() == if out.is_ok() {
+            old(placed).deep_view().insert(id@)
+        } else { old(placed).deep_view() },
+        match out {
+            Err(PlacementError::Unknown) => !atoms.deep_view().contains_key(id@),
+            Err(PlacementError::Repeated) => atoms.deep_view().contains_key(id@)
+                && old(placed).deep_view().contains(id@),
+            Ok(_) => atoms.deep_view().contains_key(id@) && !old(placed).deep_view().contains(id@),
+        },
+{
+    broadcast use vstd::std_specs::btree::group_btree_axioms;
+    proof { string_key_equality(); }
+    if !atoms.contains_key(&id) { return Err(PlacementError::Unknown); }
+    if !placed.insert(id) { return Err(PlacementError::Repeated); }
+    Ok(())
+}
+
+pub(crate) enum MetadataError {
+    Invalid(String),
+    MissingSkill,
+    ExtraSkill,
+}
+
+impl Output {
+    /// Report title failures before checking whether this format accepts the metadata.
+    pub(crate) fn metadata<T: Fn(&String) -> Result<(), String>, S: Fn(&Skill) -> Result<(), String>>(
+        &self, check_title: T, check_skill: S,
+    ) -> (out: Result<(), MetadataError>)
+        requires forall|title: &String| check_title.requires((title,)),
+            forall|skill: &Skill| check_skill.requires((skill,)),
+        ensures ({
+            let good_title = match self.title {
+                Some(t) => check_title.ensures((&t,), Ok::<(), String>(())),
+                None => true,
+            };
+            let binding = match (self.format, self.skill) {
+                (Format::Skill, Some(s)) => match out {
+                    Ok(_) => check_skill.ensures((&s,), Ok::<(), String>(())),
+                    Err(MetadataError::Invalid(e)) => check_skill.ensures((&s,), Err::<(), String>(e)),
+                    _ => false,
+                },
+                (Format::Skill, None) => out == Err::<(), MetadataError>(MetadataError::MissingSkill),
+                (_, Some(_)) => out == Err::<(), MetadataError>(MetadataError::ExtraSkill),
+                (_, None) => out.is_ok(),
+            };
+            (good_title && binding) || match (self.title, out) {
+                (Some(t), Err(MetadataError::Invalid(e))) => check_title.ensures((&t,), Err::<(), String>(e)),
+                _ => false,
+            }
+        }),
+    {
+        if let Some(title) = &self.title {
+            let valid = check_title(title);
+            assert(check_title.ensures((title,), valid));
+            match valid {
+                Ok(_unit) => { assert(_unit == ()); assert(valid == Ok::<(), String>(_unit)); }
+                Err(e) => return Err(MetadataError::Invalid(e)),
+            }
+        }
+        match (&self.format, &self.skill) {
+            (Format::Skill, Some(skill)) => {
+                let valid = check_skill(skill);
+                assert(check_skill.ensures((skill,), valid));
+                match valid {
+                    Ok(_unit) => { assert(_unit == ()); assert(valid == Ok::<(), String>(_unit)); Ok(()) }
+                    Err(e) => Err(MetadataError::Invalid(e)),
+                }
+            }
+            (Format::Skill, None) => Err(MetadataError::MissingSkill),
+            (_, Some(_)) => Err(MetadataError::ExtraSkill),
+            (_, None) => Ok(()),
+        }
+    }
+}
+}
+
+verus! {
+impl Catalog {
+    /// Validation traverses every atom, including those not selected by any output.
+    pub(crate) fn all_atom_ids(&self) -> (ids: Vec<&String>)
+        ensures ids.len() == self.atoms.len(),
+            forall|i:int| 0 <= i < ids.len() ==> #[trigger] ids@[i] == &self.atoms@[i].id,
+    {
+        let mut ids = Vec::new();
+        for i in 0..self.atoms.len()
+            invariant ids.len() == i,
+                forall|j:int| 0 <= j < i ==> #[trigger] ids@[j] == &self.atoms@[j].id,
+        {
+            ids.push(&self.atoms[i].id);
+        }
+        ids
+    }
+}
 }
