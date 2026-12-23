@@ -647,3 +647,6 @@ fn delimiter_at_any_offset_prevents_publication() {
 #[cfg(verus_keep_ghost)]
 #[path = "generation.rs"]
 mod generation;
+
+#[cfg(verus_keep_ghost)]
+mod atomic;

@@ -237,7 +237,7 @@ mod transaction;
 mod verified_bytes;
 
 #[cfg(not(verus_keep_ghost))]
-use catalog::{Atom, Catalog, Content, Format, Manifest, Variant};
+use catalog::{Catalog, Format, Manifest};
 #[cfg(not(verus_keep_ghost))]
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -514,39 +514,22 @@ fn required(root: &Path, path: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1023a3684988ed1afafe8aaf40a133613b8a0e6d354727fdf2f101f57f67345b Assemble the embedded Serde catalog for a supplied methodology file.
+// verus-boundary 674a8bf42fd459b0383c2774ad5cd54a1fa3117817b30b454615b93b00c75533 Decode the embedded catalog and supply the reserved path to for_method.
 fn raw_catalog(locale: &str) -> Result<Catalog, String> {
-    let mut cat: Catalog = catalog::parse(catalog::DEFAULT_CATALOG.as_bytes())?;
-    if !cat.locales.iter().any(|l| l.id == locale) {
-        return Err(format!("unregistered locale {locale}"));
-    }
-    cat.atoms = vec![Atom {
-        id: "legacy.method".into(),
-        requires: vec![],
-        variants: vec![Variant {
-            locale: locale.into(),
-            source: Content::File {
-                path: METHOD.into(),
-            },
-        }],
-    }];
-    cat.layouts.clear();
-    Ok(cat)
+    let cat: Catalog = catalog::parse(catalog::DEFAULT_CATALOG.as_bytes())?;
+    cat.for_method(locale, METHOD)
+        .ok_or_else(|| format!("unregistered locale {locale}"))
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6731bb7c7c9520b58b93950eb0fefb3f7577d1430fe44d132893b4bfdcb6ad8a Build the corresponding native manifest with the selected locale.
+// verus-boundary 32c6b99b9875db2ce0abec594d3dc1326d78aa64425c7bd4f777fa5760e83444 Decode the embedded manifest and apply bind_locale to its single root.
 fn raw_manifest(locale: &str) -> Result<Manifest, String> {
     let mut manifest: Manifest = catalog::parse(catalog::DEFAULT_MANIFEST.as_bytes())?;
-    let output = &mut manifest.outputs[0];
-    output.locale = locale.into();
-    output.roots = vec!["legacy.method".into()];
-    output.title = None;
-    output.layout = None;
+    manifest.outputs[0].bind_locale(locale, true);
     Ok(manifest)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f8bf7152e6ac4be199401299ad1792bad2e5c221e74bee282ec6c2ac571a2f67 Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
+// verus-boundary 1a5958e93482bdb9add8523fe70ddf8de5d15aa07eee05dab51bc2b044fd2a78 Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
 fn prepare(
     host: &Path,
     mut selected: Option<InitSources>,
@@ -606,10 +589,7 @@ fn prepare(
             } else {
                 let mut initial: Manifest = catalog::parse(catalog::DEFAULT_MANIFEST.as_bytes())?;
                 if let Some(locale) = &sources.locale {
-                    if initial.outputs[0].locale != *locale {
-                        initial.outputs[0].title = None;
-                    }
-                    initial.outputs[0].locale = locale.clone();
+                    initial.outputs[0].bind_locale(locale, false);
                 }
                 (catalog::DEFAULT_CATALOG.as_bytes().to_vec(), initial)
             };
@@ -658,7 +638,7 @@ fn prepare(
         claim_path(&mut paths, path.to_owned(), PathRole::Control)
             .map_err(|reason| format!("{path}: {reason}"))?;
     }
-    let file_inputs: BTreeSet<_> = cat.file_inputs().into_iter().collect();
+    let file_inputs = cat.file_inputs();
     for path in &file_inputs {
         relative(path, true)?;
         claim_path(&mut paths, (*path).to_owned(), PathRole::Source)
@@ -720,7 +700,7 @@ fn prepare(
     let mut files = BTreeMap::new();
     for path in file_inputs
         .into_iter()
-        .chain(std::iter::once(manifest.host_context.as_str()))
+        .chain(std::iter::once(&manifest.host_context))
     {
         let bytes = match pending.get(path) {
             Some(bytes) => bytes.clone(),
@@ -754,15 +734,7 @@ fn prepare(
         }
         if let Some(bytes) = sources.methodology {
             let output = manifest.root();
-            let raw = (output.roots.len() == 1)
-                .then(|| cat.atoms.iter().find(|a| a.id == output.roots[0]))
-                .flatten()
-                .filter(|a| a.requires.is_empty())
-                .and_then(|a| a.variants.iter().find(|v| v.locale == output.locale))
-                .and_then(|v| match &v.source {
-                    Content::File { path } => files.get(path),
-                    _ => None,
-                });
+            let raw = cat.method_path(output).and_then(|path| files.get(path));
             if !accepts_override(Some(&bytes), raw.map(Vec::as_slice)) {
                 return Err(conflict());
             }

@@ -607,19 +607,26 @@ pub(super) struct Manifest {
     pub outputs: Vec<Output>,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Output {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub(crate) struct Output {
     pub id: String,
     pub path: String,
+    #[cfg(not(verus_keep_ghost))]
     pub format: Format,
     pub locale: String,
     pub roots: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub layout: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        serde(default, skip_serializing_if = "Option::is_none")
+    )]
     pub title: Option<String>,
+    #[cfg(not(verus_keep_ghost))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill: Option<Skill>,
 }
@@ -652,14 +659,16 @@ pub(super) struct Skill {
     pub description: String,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Catalog {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub(crate) struct Catalog {
     pub schema_version: u32,
     pub locales: Vec<Locale>,
     pub atoms: Vec<Atom>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        not(verus_keep_ghost),
+        serde(default, skip_serializing_if = "Vec::is_empty")
+    )]
     pub layouts: Vec<Layout>,
 }
 #[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
@@ -672,21 +681,18 @@ pub(crate) struct Layout {
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
 pub(crate) struct Section {
     pub depth: u8,
-    #[cfg(not(verus_keep_ghost))]
     pub titles: Vec<Title>,
     pub atoms: Vec<String>,
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Title {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub(crate) struct Title {
     pub locale: String,
     pub text: String,
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Locale {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub(crate) struct Locale {
     pub id: String,
     pub root_frame: String,
     pub projection_notice: String,
@@ -696,22 +702,330 @@ pub(super) struct Locale {
 pub(crate) struct Atom {
     pub id: String,
     pub requires: Vec<String>,
-    #[cfg(not(verus_keep_ghost))]
     pub variants: Vec<Variant>,
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Variant {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
+pub(crate) struct Variant {
     pub locale: String,
     pub source: Content,
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
-pub(super) enum Content {
+#[cfg_attr(not(verus_keep_ghost), derive(Deserialize, Serialize))]
+#[cfg_attr(
+    not(verus_keep_ghost),
+    serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)
+)]
+pub(crate) enum Content {
     Inline { text: String },
     File { path: String },
+}
+
+verus! {
+/// Catalog identities and translation keys share the same exact lookup.
+/// Validation diagnoses duplicates separately, before composition.
+pub(crate) trait CatalogKey {
+    spec fn name(&self) -> Seq<char>;
+    fn key(&self) -> (s: &String)
+        ensures s@ == self.name();
+}
+
+impl CatalogKey for Locale {
+    open spec fn name(&self) -> Seq<char> { self.id@ }
+    fn key(&self) -> (s: &String) ensures s == &self.id, { &self.id }
+}
+
+impl CatalogKey for Atom {
+    open spec fn name(&self) -> Seq<char> { self.id@ }
+    fn key(&self) -> (s: &String) ensures s == &self.id, { &self.id }
+}
+
+impl CatalogKey for Variant {
+    open spec fn name(&self) -> Seq<char> { self.locale@ }
+    fn key(&self) -> (s: &String) ensures s == &self.locale, { &self.locale }
+}
+
+impl CatalogKey for Title {
+    open spec fn name(&self) -> Seq<char> { self.locale@ }
+    fn key(&self) -> (s: &String) ensures s == &self.locale, { &self.locale }
+}
+
+pub(crate) open spec fn selected<T: CatalogKey>(rows: Seq<T>, key: Seq<char>, out: Option<&T>) -> bool {
+    match out {
+        Some(r) => exists|i:int| 0 <= i < rows.len() && r == &rows[i]
+            && #[trigger] rows[i].name() == key
+            && forall|j:int| 0 <= j < i ==> #[trigger] rows[j].name() != key,
+        None => forall|i:int| 0 <= i < rows.len() ==> #[trigger] rows[i].name() != key,
+    }
+}
+
+pub(crate) fn named<'a, T: CatalogKey>(rows: &'a [T], key: &str) -> (out: Option<&'a T>)
+    ensures selected(rows@, key@, out),
+{
+    let same_key = |item: &T| -> (hit: bool)
+        ensures hit == (item.name() == key@),
+    { item.key().as_str() == key };
+    let index = super::inherit::first(rows, same_key);
+    let n = match index { Some(i) => i, None => rows.len() };
+    assert forall|j:int| 0 <= j < n implies #[trigger] rows@[j].name() != key@ by {
+        assert(same_key.ensures((&rows@[j],), false));
+    }
+    match index {
+        Some(i) => {
+            assert(rows@[i as int].name() == key@);
+            Some(&rows[i])
+        }
+        None => None,
+    }
+}
+
+/// Count a shared filename once, including files from unselected atoms and languages.
+pub(crate) open spec fn variant_paths(rows: Seq<Variant>, n: int, before: Set<Seq<char>>)
+    -> Set<Seq<char>>
+    decreases n,
+{
+    if n <= 0 { before } else {
+        let prefix = variant_paths(rows, n-1, before);
+        match rows[n-1].source {
+            Content::File { path } => prefix.insert(path@),
+            Content::Inline { .. } => prefix,
+        }
+    }
+}
+
+pub(crate) open spec fn declared(atoms: Seq<Atom>, n: int) -> Set<Seq<char>>
+    decreases n,
+{
+    if n <= 0 { Set::empty() } else {
+        let variants = atoms[n-1].variants@;
+        variant_paths(variants, variants.len() as int, declared(atoms, n-1))
+    }
+}
+
+impl Catalog {
+    pub(crate) fn file_inputs(&self) -> (paths: BTreeSet<&String>)
+        requires vstd::laws_cmp::obeys_cmp::<&String>(),
+        ensures btree_set_inv(&paths),
+            paths.deep_view() == declared(self.atoms@, self.atoms.len() as int),
+    {
+        broadcast use vstd::std_specs::btree::group_btree_axioms;
+        proof { string_key_equality(); }
+        let mut paths: BTreeSet<&String> = BTreeSet::new();
+        for i in 0..self.atoms.len()
+            invariant vstd::laws_cmp::obeys_cmp::<&String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+                btree_set_inv(&paths), paths.deep_view() == declared(self.atoms@, i as int),
+        {
+            let variants = &self.atoms[i].variants;
+            let ghost before = paths.deep_view();
+            for j in 0..variants.len()
+                invariant vstd::laws_cmp::obeys_cmp::<&String>(), vstd::laws_cmp::obeys_cmp_deep_eq::<&String>(),
+                    btree_set_inv(&paths), paths.deep_view() == variant_paths(variants@, j as int, before),
+            {
+                if let Content::File { path } = &variants[j].source {
+                    paths.insert(path);
+                }
+                assert(paths.deep_view() == variant_paths(variants@, j+1, before));
+            }
+            assert(paths.deep_view() == declared(self.atoms@, i+1));
+        }
+        paths
+    }
+
+    pub(crate) fn method_path(&self, output: &Output) -> (out: Option<&String>)
+        ensures if output.roots.len() != 1 { out.is_none() } else {
+            exists|a: Option<&Atom>| #[trigger] selected(self.atoms@, output.roots@[0]@, a) &&
+                match a {
+                    Some(atom) if atom.requires.len() == 0 =>
+                        exists|v: Option<&Variant>| #[trigger] selected(atom.variants@, output.locale@, v) &&
+                            out == match v {
+                                Some(row) => match row.source {
+                                    Content::File { path } => Some(&path),
+                                    Content::Inline { .. } => None,
+                                },
+                                None => None,
+                            },
+                    _ => out.is_none(),
+                }
+        },
+    {
+        if output.roots.len() != 1 { return None; }
+        let Some(atom) = named(&self.atoms, output.roots[0].as_str()) else { return None; };
+        if !atom.requires.is_empty() { return None; }
+        let Some(v) = named(&atom.variants, output.locale.as_str()) else { return None; };
+        match &v.source {
+            Content::File { path } => Some(path),
+            Content::Inline { .. } => None,
+        }
+    }
+
+    /// An explicit methodology replaces all built-in bodies and layouts.
+    pub(crate) fn for_method(mut self, locale: &str, path: &str) -> (out: Option<Self>)
+        ensures match out {
+            None => selected(self.locales@, locale@, None),
+            Some(c) => {
+                &&& exists|i:int| 0 <= i < self.locales.len() && (#[trigger] self.locales@[i]).id@ == locale@
+                &&& c.schema_version == self.schema_version && c.locales == self.locales
+                &&& c.layouts.len() == 0 && c.atoms.len() == 1
+                &&& c.atoms@[0].id@ == "legacy.method"@ && c.atoms@[0].requires.len() == 0
+                &&& c.atoms@[0].variants.len() == 1 && c.atoms@[0].variants@[0].locale@ == locale@
+                &&& c.atoms@[0].variants@[0].source matches Content::File { path: p } && p@ == path@
+            }
+        },
+    {
+        let Some(_) = named(&self.locales, locale) else { return None; };
+        let variant = Variant { locale: locale.to_string(), source: Content::File { path: path.to_string() } };
+        self.atoms = vec![Atom {
+            id: "legacy.method".to_string(), requires: Vec::new(), variants: vec![variant],
+        }];
+        self.layouts = Vec::new();
+        Some(self)
+    }
+}
+
+/// Keep the file decoder and the content diagnostic at the native boundary.
+pub(crate) enum BodyError<'a> {
+    Missing(&'a String),
+    File(String),
+    Invalid(&'a String, String),
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn decoded<'a, F: Fn(&'a String) -> Result<&'a str, String>>(
+    v: &'a Variant, read: &F, raw: Result<&'a str, String>,
+) -> bool {
+    match v.source {
+        Content::File { path } => read.ensures((&path,), raw),
+        Content::Inline { text } => raw matches Ok(t) && t@ == text@,
+    }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn row_result<'a, F: Fn(&'a String) -> Result<&'a str, String>,
+    C: Fn(&str) -> Result<(), String>>(atom: &'a Atom, locale: Seq<char>, read: &F, check: &C,
+    result: Result<&'a str, BodyError<'a>>) -> bool
+{
+    exists|variant: Option<&Variant>| #[trigger] selected(atom.variants@, locale, variant)
+        && match variant {
+            None => result == Err::<&str, BodyError>(BodyError::Missing(&atom.id)),
+            Some(v) => match result {
+                Ok(t) => decoded(v, read, Ok(t)) && check.ensures((t,), Ok::<(), String>(())),
+                Err(BodyError::File(e)) => decoded(v, read, Err(e)),
+                Err(BodyError::Invalid(id, e)) => id == &atom.id && exists|t: &str|
+                    #[trigger] decoded(v, read, Ok(t)) && check.ensures((t,), Err::<(), String>(e)),
+                Err(BodyError::Missing(_)) => false,
+            },
+        }
+}
+
+fn load_body<'a, F: Fn(&'a String) -> Result<&'a str, String>, C: Fn(&str) -> Result<(), String>>(
+    atom: &'a Atom, locale: &str, read: &F, check: &C,
+) -> (out: Result<&'a str, BodyError<'a>>)
+    requires forall|path: &String| read.requires((path,)), forall|text: &str| check.requires((text,)),
+    ensures row_result(atom, locale@, read, check, out),
+{
+    let variant = named(&atom.variants, locale);
+    let Some(v) = variant else { return Err(BodyError::Missing(&atom.id)); };
+    let raw = match &v.source {
+        Content::Inline { text } => Ok(text.as_str()),
+        Content::File { path } => read(path),
+    };
+    assert(selected(atom.variants@, locale@, Some(v)));
+    assert(decoded(v, read, raw));
+    match raw {
+        Err(e) => {
+            assert(row_result(atom, locale@, read, check, Err(BodyError::File(e))));
+            Err(BodyError::File(e))
+        }
+        Ok(text) => {
+            assert(decoded(v, read, Ok(text)));
+            let valid = check(text);
+            assert(check.ensures((text,), valid));
+            match valid {
+                Ok(_unit) => {
+                    assert(_unit == ());
+                    assert(valid == Ok::<(), String>(_unit));
+                    assert(check.ensures((text,), Ok::<(), String>(())));
+                    Ok(text)
+                }
+                Err(e) => {
+                    assert(check.ensures((text,), Err::<(), String>(e)));
+                    assert(row_result(atom, locale@, read, check, Err(BodyError::Invalid(&atom.id, e))));
+                    Err(BodyError::Invalid(&atom.id, e))
+                }
+            }
+        }
+    }
+}
+
+pub(crate) open spec fn appended<'a>(prior: Seq<Body<'a>>, id: &'a String, text: &'a str)
+    -> Seq<Body<'a>>
+{
+    if text@.len() == 0 { prior } else { prior.push(Body { id, text }) }
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn rendered<'a, F: Fn(&'a String) -> Result<&'a str, String>,
+    C: Fn(&str) -> Result<(), String>>(order: Seq<&'a Atom>, locale: Seq<char>, read: &F,
+    check: &C, n: int, bodies: Seq<Body<'a>>) -> bool
+    decreases n,
+{
+    if n <= 0 { bodies.len() == 0 } else {
+        let atom = order[n-1];
+        exists|text: &str, prior: Seq<Body<'a>>|
+            row_result(atom, locale, read, check, Ok(text)) &&
+            rendered(order, locale, read, check, n-1, prior) &&
+            bodies == #[trigger] appended(prior, &atom.id, text)
+    }
+}
+
+/// No later failure may mask a missing translation, file error or invalid earlier body.
+pub(crate) fn resolve_bodies<'a, F: Fn(&'a String) -> Result<&'a str, String>,
+    C: Fn(&str) -> Result<(), String>>(order: &[&'a Atom], locale: &str, read: F, check: C)
+    -> (out: Result<Vec<Body<'a>>, BodyError<'a>>)
+    requires forall|path: &String| read.requires((path,)), forall|text: &str| check.requires((text,)),
+    ensures match out {
+        Ok(bodies) => rendered(order@, locale@, &read, &check, order.len() as int, bodies@),
+        Err(e) => exists|i:int, prefix: Seq<Body<'a>>| 0 <= i < order.len()
+            && #[trigger] rendered(order@, locale@, &read, &check, i, prefix)
+            && row_result(order@[i], locale@, &read, &check, Err(e)),
+    },
+{
+    let mut bodies = Vec::new();
+    for i in 0..order.len()
+        invariant
+            forall|path: &String| read.requires((path,)), forall|text: &str| check.requires((text,)),
+            rendered(order@, locale@, &read, &check, i as int, bodies@),
+    {
+        let atom = order[i];
+        let text = load_body(atom, locale, &read, &check)?;
+        let ghost prior = bodies@;
+        assert(row_result(atom, locale@, &read, &check, Ok(text)));
+        assert(rendered(order@, locale@, &read, &check, i as int, prior));
+        record_body(&mut bodies, Body { id: &atom.id, text });
+        assert(bodies@ == appended(prior, &atom.id, text));
+        proof { reveal_with_fuel(rendered, 3); assert(atom == order@[(i+1)-1]); }
+        assert(rendered(order@, locale@, &read, &check, i+1, bodies@));
+    }
+    Ok(bodies)
+}
+
+impl Output {
+    /// Use only for the embedded root when creating a new host.
+    pub(crate) fn bind_locale(&mut self, locale: &str, method: bool)
+        ensures final(self).locale@ == locale@,
+            final(self).id == old(self).id && final(self).path == old(self).path,
+            final(self).title == if method || old(self).locale@ != locale@ { None } else { old(self).title },
+            final(self).layout == if method { None } else { old(self).layout },
+            if method { final(self).roots.len() == 1 && final(self).roots@[0]@ == "legacy.method"@ }
+                else { final(self).roots == old(self).roots },
+    {
+        if method || self.locale.as_str() != locale { self.title = None; }
+        self.locale = locale.to_string();
+        if method {
+            self.roots = vec!["legacy.method".to_string()];
+            self.layout = None;
+        }
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -959,66 +1273,46 @@ impl Catalog {
         }
         Ok(())
     }
-    // verus-boundary 736ea96bc412ce101550bdf4a20bf3843aeba5426397b15c432a8c2caab1b8d0 Borrow declared filesystem paths from Serde file variants.
-    pub fn file_inputs(&self) -> Vec<&str> {
-        self.atoms
-            .iter()
-            .flat_map(|a| &a.variants)
-            .filter_map(|v| match &v.source {
-                Content::File { path } => Some(path.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-    // verus-boundary af939086e12ed84c50e512420556062fe61ad5e761bde9b63be4a3f0382d895e Load selected UTF-8 bodies and render Markdown using walk, record_body, layout_for and place_section.
+    // verus-boundary 26025b507ee6f49ba554b342f696f896e8671c79921852678ac5e5726587a839 Supply registered UTF-8 files and diagnostics to resolve_bodies, then render the named layout and titles.
     pub fn compose<'a>(
         &'a self,
         output: &'a Output,
         files: &'a BTreeMap<String, Vec<u8>>,
     ) -> Result<Composition<'a>, String> {
-        let locale = self
-            .locales
-            .iter()
-            .find(|l| l.id == output.locale)
-            .ok_or_else(|| {
-                format!(
-                    "output {}: unregistered locale {}",
-                    output.id, output.locale
-                )
-            })?;
+        let locale = named(&self.locales, &output.locale).ok_or_else(|| {
+            format!(
+                "output {}: unregistered locale {}",
+                output.id, output.locale
+            )
+        })?;
         let atoms = self.atoms.iter().map(|atom| (&atom.id, atom)).collect();
         let roots: Vec<_> = output.roots.iter().collect();
         let order = walk(&atoms, &roots)
             .map_err(|error| format!("output {}: {}", output.id, error.diagnostic()))?;
-        let mut bodies = Vec::new();
-        for atom in order {
-            let variant = atom
-                .variants
-                .iter()
-                .find(|v| v.locale == output.locale)
-                .ok_or_else(|| {
-                    format!(
-                        "output {}: atom {} missing selected locale {}",
-                        output.id, atom.id, output.locale
-                    )
-                })?;
-            let text = match &variant.source {
-                Content::Inline { text } => text.as_str(),
-                Content::File { path } => std::str::from_utf8(
+        let mut bodies = resolve_bodies(
+            &order,
+            &output.locale,
+            |path| {
+                std::str::from_utf8(
                     files
                         .get(path)
                         .ok_or_else(|| format!("missing registered file input {path}"))?,
                 )
-                .map_err(|e| e.to_string())?,
-            };
-            content_valid(text).map_err(|e| {
-                format!(
-                    "output {} / atom {} / locale {}: {e}",
-                    output.id, atom.id, output.locale
-                )
-            })?;
-            record_body(&mut bodies, Body { id: &atom.id, text });
-        }
+                .map_err(|e| e.to_string())
+            },
+            content_valid,
+        )
+        .map_err(|e| match e {
+            BodyError::Missing(id) => format!(
+                "output {}: atom {} missing selected locale {}",
+                output.id, id, output.locale
+            ),
+            BodyError::File(e) => e,
+            BodyError::Invalid(id, e) => format!(
+                "output {} / atom {} / locale {}: {e}",
+                output.id, id, output.locale
+            ),
+        })?;
         if let Some(id) = &output.layout {
             let at = format!("output {} layout {id}", output.id);
             let layout = layout_for(Some(id), &self.layouts)
@@ -1035,17 +1329,13 @@ impl Catalog {
                         index + 1
                     ));
                 };
-                let title = section
-                    .titles
-                    .iter()
-                    .find(|t| t.locale == output.locale)
-                    .ok_or_else(|| {
-                        format!(
-                            "{at} section {}: missing selected locale {}",
-                            index + 1,
-                            output.locale
-                        )
-                    })?;
+                let title = named(&section.titles, &output.locale).ok_or_else(|| {
+                    format!(
+                        "{at} section {}: missing selected locale {}",
+                        index + 1,
+                        output.locale
+                    )
+                })?;
                 arranged.push(format!("{} {}", "#".repeat(depth.into()), title.text));
                 let start = bodies.len();
                 place_section(&mut available, &mut bodies, &section.atoms).map_err(|atom| {
