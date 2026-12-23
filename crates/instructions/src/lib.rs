@@ -160,15 +160,56 @@ pub(crate) enum PathUse { Allowed, NonCanonical, Reserved, ExternalSource }
 
 /// A registered relative path has only nonempty, named components.
 pub(crate) fn canonical_component(part: &[u8]) -> (valid: bool)
-    ensures valid == (part.len() > 0
-        && !(part.len() == 1 && part@[0] == 46u8)
-        && !(part.len() == 2 && part@[0] == 46u8 && part@[1] == 46u8)),
+    ensures valid == named(part@),
 {
     match part.len() {
         0 => false,
         1 => part[0] != 46u8,
         2 => part[0] != 46u8 || part[1] != 46u8,
         _ => true,
+    }
+}
+
+pub(crate) open spec fn named(part: Seq<u8>) -> bool {
+    part.len() > 0 && !(part.len() == 1 && part[0] == 46u8)
+        && !(part.len() == 2 && part[0] == 46u8 && part[1] == 46u8)
+}
+
+/// The OS and Unicode library supply observations; every component must qualify.
+pub(crate) fn canonical_path(absolute: bool, backslash: bool, control: bool, parts: &[&[u8]])
+    -> (valid: bool)
+    ensures valid == (!absolute && !backslash && !control && parts.len() > 0
+        && forall|i:int| 0 <= i < parts.len() ==> named(#[trigger] parts@[i]@)),
+{
+    if absolute || backslash || control || parts.is_empty() { return false; }
+    for i in 0..parts.len()
+        invariant forall|j:int| 0 <= j < i ==> named(#[trigger] parts@[j]@),
+    {
+        if !canonical_component(parts[i]) { return false; }
+    }
+    true
+}
+
+pub(crate) fn parent_parts<T>(parts: &[T]) -> (dirs: &[T])
+    ensures dirs@ == if parts.len() == 0 { Seq::empty() } else { parts@.drop_last() },
+{
+    if parts.is_empty() { parts } else { &parts[..parts.len()-1] }
+}
+
+/// Only an absent directory needs creation. Do not follow a link or other file.
+pub(crate) fn plan_parent<K, F: FnOnce() -> K>(directory: Option<bool>, path: F)
+    -> (out: Result<Option<K>, &'static str>)
+    requires path.requires(()),
+    ensures match directory {
+        Some(false) => out == Err("expected a directory, not a symlink or other type"),
+        Some(true) => out == Ok(None),
+        None => out matches Ok(Some(key)) && path.ensures((), key),
+    },
+{
+    match directory {
+        Some(false) => Err("expected a directory, not a symlink or other type"),
+        Some(true) => Ok(None),
+        None => Ok(Some(path())),
     }
 }
 
@@ -386,15 +427,16 @@ fn render(path: &Path, bytes: &[u8], block: &[u8]) -> Result<rule_selection::Pro
 // Canonical lexical paths keep the registry unambiguous; existing ancestors are
 // checked separately before reading or writing any registered file.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b27a346ebbbe328b6b633ce4574ead6cf7ff5096d1c4d276140a19b4aca046f7 Map platform path, Unicode and canonical_component observations to registered_path.
+// verus-boundary 2bb813ef533070aa8b89605b490620a29fd6aa4b3b28f2569ec74eb683bb2705 Supply OS and Unicode facts and slash-separated bytes to canonical_path and registered_path.
 fn relative(path: &str, source: bool) -> Result<(), String> {
     catalog::content_valid(path)?;
-    let canonical = !Path::new(path).is_absolute()
-        && !path.contains('\\')
-        && !path.chars().any(char::is_control)
-        && path
-            .split('/')
-            .all(|part| canonical_component(part.as_bytes()));
+    let parts: Vec<_> = path.as_bytes().split(|b| *b == b'/').collect();
+    let canonical = canonical_path(
+        Path::new(path).is_absolute(),
+        path.contains('\\'),
+        path.chars().any(char::is_control),
+        &parts,
+    );
     match registered_path(path.as_bytes(), canonical, source) {
         PathUse::Allowed => Ok(()),
         PathUse::NonCanonical => Err(format!("{path:?}: expected canonical relative path")),
@@ -479,25 +521,19 @@ fn mac_path_key(path: &str) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1dcdd6d8c98d53f0baae16e3fd7325e8581bb1c44741558faf28c752a2c60856 Inspect existing filesystem parents and retain absent directories for creation.
+// verus-boundary 29d53d368628eb27121aa6f15ec9999c34bcdfb73005c580ba69056bdbdd2f12 Supply ordered path components and directory observations to parent_parts, in_order and plan_parent.
 fn parents(root: &Path, relative: &str, directories: &mut BTreeSet<PathBuf>) -> Result<(), String> {
-    let mut path = root.to_path_buf();
     let parts: Vec<_> = relative.split('/').collect();
-    for part in &parts[..parts.len() - 1] {
-        path.push(part);
-        match metadata(&path)? {
-            Some(meta) if !meta.file_type().is_dir() => {
-                return Err(error(
-                    &path,
-                    "expected a directory, not a symlink or other type",
-                ));
-            }
-            None => {
-                directories.insert(path.clone());
-            }
-            _ => {}
-        }
-    }
+    catalog::in_order(
+        parent_parts(&parts),
+        (root.to_path_buf(), directories),
+        |(mut path, dirs), _, part| {
+            path.push(part);
+            let directory = metadata(&path)?.map(|meta| meta.file_type().is_dir());
+            dirs.extend(plan_parent(directory, || path.clone()).map_err(|e| error(&path, e))?);
+            Ok::<_, String>((path, dirs))
+        },
+    )?;
     Ok(())
 }
 

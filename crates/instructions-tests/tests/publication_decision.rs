@@ -24,6 +24,48 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn staged_bytes_count_all_rows_and_a_replaced_original() {
+    use policy::transaction::*;
+    let original = Snapshot { bytes: vec![8u8,9u8], mode: 0, identity: String::new() };
+    let changes = vec![
+        FileChange::new(1u8, None, vec![4u8,5u8]),
+        FileChange::alias(2u8, Some(original), false).unwrap(),
+    ];
+    let enough = fits(&changes,4);
+    let short = fits(&changes,3);
+    proof { reveal_with_fuel(staging_cost, 4); }
+    assert(enough && !short);
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_missing_binding_must_not_fall_back_to_an_unrelated_directory(obj: &policy::transaction::Object) {
+    use policy::transaction::*;
+    let dirs = [2u8,8u8];
+    let absent = |x: &u8| -> (yes:bool) ensures yes == (*x == 5u8), { *x == 5 };
+    let missing = parent_binding(None, &dirs, absent);
+    assert(missing matches Err(msg) && msg == "unbound publication parent");
+    let same = |x: &u8| -> (yes:bool) ensures yes == (*x == 8u8), { *x == 8 };
+    let existing = parent_binding(Some(obj), &dirs, same);
+    assert(existing matches Ok(ParentBinding::Original(o)) && o == obj);
+    assert(!same.ensures((&dirs@[1],),false));
+    let planned = parent_binding(None, &dirs, same);
+    assert(planned matches Ok(ParentBinding::Created(row)) && *row == 8u8);
+    let skipped = parent_snapshot(&dirs, same, || Err::<u8,u8>(9u8));
+    assert(skipped == Ok::<Option<u8>,u8>(None));
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_direct_child_has_no_parent_below_the_host() {
+    use policy::transaction::ancestors;
+    let shallow = [7u8];
+    let deep = [7u8,6u8,5u8];
+    let direct = ancestors(&shallow);
+    let nested = ancestors(&deep);
+    assert(direct.len() == 0);
+    assert(nested@ == seq![6u8, 5u8]);
+}
+
+#[cfg(verus_keep_ghost)]
 fn a_later_error_cannot_replace_the_first_rejected_output() {
     use policy::transaction::{map_rows, mapped, rejected};
     let rows = vec![5u8, 9u8, 2u8];

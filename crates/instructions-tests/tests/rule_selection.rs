@@ -325,6 +325,19 @@ fn heading_depth_reserves_one_level_for_an_output_title() {
     assert(first == Some(1u8) && skipped.is_none() && sixth == Some(6u8) && seventh.is_none());
     assert(untitled == Some(6u8) && titled.is_none());
 }
+#[cfg(verus_keep_ghost)]
+fn path_spelling_checks_every_component_and_preserves_only_parents() {
+    use policy::host_paths::{canonical_path, parent_parts};
+    let doc = [100u8];
+    let dot = [46u8,46u8];
+    let rows = [doc.as_slice(), dot.as_slice(), doc.as_slice()];
+    let ok = canonical_path(false, false, false, &[doc.as_slice()]);
+    let bad = canonical_path(false, false, false, &rows);
+    let partial = parent_parts(&rows);
+    assert(ok && !bad);
+    assert(partial.len() == 2 && partial@[1]@ == dot@);
+}
+
 
 #[cfg(verus_keep_ghost)]
 fn registered_path_errors_prioritize_spelling_then_reserved_then_source(path: &[u8], source: bool) {

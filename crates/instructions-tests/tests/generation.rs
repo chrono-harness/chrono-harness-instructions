@@ -284,6 +284,11 @@ fn generate_uses_registered_path_components_and_preserves_rejected_hosts() {
         assert!(!host.read(path).is_empty());
     }
     for (path, diagnostic) in [
+        ("/docs/notes.md", "expected canonical relative path"),
+        ("docs/../notes.md", "expected canonical relative path"),
+        ("docs/notes.md/", "expected canonical relative path"),
+        ("docs/na\\me.md", "expected canonical relative path"),
+        ("docs/na\u{85}me.md", "expected canonical relative path"),
         ("docs//notes.md", "expected canonical relative path"),
         ("docs/./notes.md", "expected canonical relative path"),
         (
@@ -927,6 +932,61 @@ fn external_bindings_reject_redirects_to_another_name_for_the_same_inode() {
         );
         assert!(error.ends_with("unrestored=[]"), "{error}");
         assert_eq!(host.snapshot(), before, "{checkpoint}");
+    }
+}
+
+#[test]
+fn staging_stops_at_the_first_directory_or_file_changed_before_preparation() {
+    thread_local! {
+        static EDIT: std::cell::RefCell<Option<(PathBuf, bool)>> = const { std::cell::RefCell::new(None) };
+        static SEEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn edit(point: &str) {
+        SEEN.with_borrow_mut(|seen| seen.push(point.to_string()));
+        if point == "staged-dir-0" {
+            let (root, clash) = EDIT.with_borrow_mut(|edit| edit.take().unwrap());
+            if clash {
+                fs::create_dir_all(root.join(".chrono-harness/instructions")).unwrap();
+            }
+            fs::write(root.join("CLAUDE.md"), b"external").unwrap();
+        }
+    }
+
+    for clash in [true, false] {
+        let host = Host::new();
+        let root = fs::canonicalize(&host.root).unwrap();
+        EDIT.with_borrow_mut(|edit| *edit = Some((root.clone(), clash)));
+        let error = test_support::init_with_checkpoint(&root, &host.method, &host.context, edit)
+            .unwrap_err();
+        let seen = SEEN.with_borrow_mut(std::mem::take);
+        if clash {
+            assert_eq!(seen, ["staged-dir-0"]);
+            assert!(
+                error.ends_with("instructions: directory destination changed during preparation")
+            );
+            assert!(root.join(".chrono-harness/instructions").is_dir());
+        } else {
+            assert_eq!(
+                seen,
+                [
+                    "staged-dir-0",
+                    "staged-dir-1",
+                    "staged-file-0",
+                    "staged-file-1",
+                    "staged-file-2"
+                ]
+            );
+            assert!(error.ends_with("CLAUDE.md: destination changed during preparation"));
+            assert!(!root.join(".chrono-harness").exists());
+        }
+        assert_eq!(host.read("CLAUDE.md"), b"external");
+        assert!(!root.join(MANIFEST).exists());
+        assert!(!root.join("AGENTS.md").is_symlink());
+        assert!(!root.join(CONTEXT).exists() && !root.join(METHOD).exists());
+        assert_eq!(
+            fs::read_dir(&root).unwrap().count(),
+            if clash { 2 } else { 1 }
+        );
     }
 }
 
