@@ -2255,6 +2255,7 @@ fn cleanup_does_not_remove_an_independent_directory_at_the_staging_path() {
     assert!(!error.contains("original retained at"), "{error}");
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn staging_path(root: &Path) -> PathBuf {
     fs::read_dir(root)
         .unwrap()
@@ -2285,6 +2286,7 @@ fn cleanup_failure_before_installation_preserves_the_preparation_error() {
     cleanup_failure_at("staged-dir-0");
 }
 
+#[cfg(not(verus_keep_ghost))]
 fn cleanup_failure_at(when: &'static str) {
     thread_local! {
         static CASE: std::cell::RefCell<Option<(PathBuf, PathBuf, &'static str)>> = const { std::cell::RefCell::new(None) };
