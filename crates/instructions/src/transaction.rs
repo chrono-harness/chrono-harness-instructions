@@ -405,6 +405,127 @@ pub(crate) fn outcome<P, E>(publication: Result<(), E>, settlement: Result<P, E>
     }
 }
 
+/// Even with no writes, the observed inputs and unchanged targets still bind.
+pub(crate) fn transact<C, D, B, P, E, R: FnOnce(B) -> Result<(), E>,
+    W: FnOnce(Vec<C>, Vec<D>, B) -> Result<Vec<P>, E>>(
+    files: Vec<C>, dirs: Vec<D>, bindings: B, recheck: R, stage: W,
+) -> (out: Result<Vec<P>, E>)
+    requires recheck.requires((bindings,)), stage.requires((files, dirs, bindings)),
+    ensures if files.len() == 0 && dirs.len() == 0 {
+        match out {
+            Ok(paths) => paths.len() == 0 && recheck.ensures((bindings,), Ok(())),
+            Err(e) => recheck.ensures((bindings,), Err(e)),
+        }
+    } else { stage.ensures((files, dirs, bindings), out) },
+{
+    if files.is_empty() && dirs.is_empty() {
+        recheck(bindings)?;
+        return Ok(Vec::new());
+    }
+    stage(files, dirs, bindings)
+}
+
+/// A failed installation still needs settlement, with rollback enabled.
+pub(crate) fn settle_install<P, E, F: FnOnce(bool) -> Result<P, E>>(
+    publication: Result<(), E>, settle: F,
+) -> (out: Outcome<P, E>)
+    requires settle.requires((publication.is_ok(),)),
+    ensures match publication {
+        Ok(()) => match out {
+            Outcome::Published => exists|p: P| settle.ensures((true,), Ok(p)),
+            Outcome::Preserve(None, e) => settle.ensures((true,), Err(e)),
+            _ => false,
+        },
+        Err(first) => match out {
+            Outcome::RolledBack(e, p) => e == first && settle.ensures((false,), Ok(p)),
+            Outcome::Preserve(Some(e), reason) => e == first && settle.ensures((false,), Err(reason)),
+            _ => false,
+        },
+    },
+{
+    let result = settle(publication.is_ok());
+    assert(settle.ensures((publication.is_ok(),), result));
+    outcome(publication, result)
+}
+
+/// The open directory pins this device/inode pair until cleanup returns.
+pub(crate) fn bound_stage<E, F: FnOnce() -> E>(
+    pinned: (u64, u64), named: Result<(bool, u64, u64), E>, changed: F,
+) -> (out: Result<(), E>)
+    requires changed.requires(()),
+    ensures match named {
+        Err(e) => out == Err::<(), E>(e),
+        Ok((dir, dev, ino)) => if dir && pinned == (dev, ino) { out == Ok(()) }
+            else { out matches Err(e) && changed.ensures((), e) },
+    },
+{
+    let (dir, dev, ino) = named?;
+    if !dir || dev != pinned.0 || ino != pinned.1 { return Err(changed()); }
+    Ok(())
+}
+
+pub(crate) enum StageError<P, E> {
+    Preparation(E, Option<E>),
+    Published(E),
+    RolledBack(E, P, Option<E>),
+    Preserve(Option<E>, E, Option<E>),
+}
+
+pub(crate) open spec fn failure_of<E>(value: Result<(), E>) -> Option<E> {
+    match value { Ok(()) => None, Err(e) => Some(e) }
+}
+
+/// A lost binding forbids removal and invalidates the reported recovery path.
+/// Otherwise retain unsettled work and report cleanup separately from the first error.
+pub(crate) fn finish_stage<P, E, C: FnOnce() -> Result<(), E>>(
+    status: Result<Outcome<P, E>, E>, binding: Result<(), E>, remove: C,
+) -> (out: Result<(), StageError<P, E>>)
+    requires binding.is_ok() && !(status matches Ok(Outcome::Preserve(_, _))) ==> remove.requires(()),
+    ensures match status {
+        Ok(Outcome::Preserve(first, reason)) =>
+            out == Err::<(), StageError<P,E>>(StageError::Preserve(first, reason, failure_of(binding))),
+        Err(e) => out matches Err(StageError::Preparation(pre, extra)) && pre == e &&
+            match binding {
+                Err(b) => extra == Some(b),
+                Ok(()) => remove.ensures((), match extra { None => Ok(()), Some(c) => Err(c) }),
+            },
+        Ok(Outcome::RolledBack(e, paths)) => out matches Err(StageError::RolledBack(pre, p, extra))
+            && pre == e && paths == p &&
+            match binding {
+                Err(b) => extra == Some(b),
+                Ok(()) => remove.ensures((), match extra { None => Ok(()), Some(c) => Err(c) }),
+            },
+        Ok(Outcome::Published) => match out {
+            Ok(()) => binding.is_ok() && remove.ensures((), Ok(())),
+            Err(StageError::Published(e)) => binding == Err::<(),E>(e) ||
+                (binding.is_ok() && remove.ensures((), Err(e))),
+            _ => false,
+        },
+    },
+{
+    let cleanup = match (&status, binding) {
+        (Ok(Outcome::Preserve(_, _)), result) => result,
+        (_, Err(e)) => Err(e),
+        (_, Ok(())) => remove(),
+    };
+    assert(binding.is_ok() && !(status matches Ok(Outcome::Preserve(_, _))) ==> remove.ensures((), cleanup));
+    assert((binding.is_err() || (status matches Ok(Outcome::Preserve(_, _)))) ==> cleanup == binding);
+    let extra = match cleanup {
+        Ok(unit) => { assert(unit == ()); assert(cleanup == Ok::<(),E>(unit)); None },
+        Err(e) => Some(e),
+    };
+    assert(extra == failure_of(cleanup));
+    assert(cleanup == match extra { None => Ok::<(), E>(()), Some(e) => Err(e) });
+    match status {
+        Err(e) => Err(StageError::Preparation(e, extra)),
+        Ok(Outcome::RolledBack(e, paths)) => Err(StageError::RolledBack(e, paths, extra)),
+        Ok(Outcome::Published) => match extra {
+            None => Ok(()), Some(e) => Err(StageError::Published(e)),
+        },
+        Ok(Outcome::Preserve(first, reason)) => Err(StageError::Preserve(first, reason, extra)),
+    }
+}
+
 /// An unreadable backup is an observation failure even if no undo would follow.
 pub(crate) fn decide_repair<E>(original: bool, has_backup: bool, matches_backup: bool,
     installed: bool, backup: Result<bool, E>, committed: bool) -> (out: Result<Repair, E>)
@@ -1513,7 +1634,7 @@ fn install(root: &Path, plan: &Plan, directory: &Path, fault: &Fault) -> Result<
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ec29817120389bb53dd82ed4a0347309430af78fca80cbad8677d3640a1efc82 Supply filesystem observations to settle and decide_repair, execute undo, and render the paths and OS errors recorded by record.
+// verus-boundary 23d49674b11384d21111b1a17943c70f9589d28c90ca9bc8696a14316439b07e Supply filesystem observations to settle and decide_repair, execute undo, and render the paths and OS errors recorded by record.
 fn settle_effects(
     root: &Path,
     directory: &Path,
@@ -1581,7 +1702,12 @@ fn settle_effects(
                 }
             })();
             let failure = action.err().map(|error| {
-                let original = (entry.backup.is_some() && backup.is_file())
+                let original = entry
+                    .backup
+                    .as_ref()
+                    .is_some_and(|expected| {
+                        check_object(observe(&backup), Some(expected)) == Ok(true)
+                    })
                     .then(|| format!("original retained at {}", backup.display()));
                 (
                     path.clone(),
@@ -1617,7 +1743,7 @@ impl Drop for HostLock {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fb51c0b8917c6f46f6c53282637f3aeeba72e97ffc43f5c78e7a8df24ca90b0b Lock the host, allocate the staging directory and publish or retain it according to outcome.
+// verus-boundary 6d3b84ddfce0d10801da7a9ea8749fb40ed93930e30d2ee119da6157bc32b356 Supply lock, path and handle observations, filesystem effects and diagnostics to transact, settle_install, bound_stage and finish_stage.
 pub(super) fn run(
     host: &Path,
     fault: Fault,
@@ -1629,46 +1755,84 @@ pub(super) fn run(
         .map_err(|e| format!("instructions operation busy or unavailable on this host: {e}"))?;
     let _lock = HostLock(file);
     let (changes, directories, bindings) = prepare(&root)?;
-    if changes.is_empty() && directories.is_empty() {
-        check_bindings(&root, &bindings)?;
-        return Ok(vec![]);
-    }
-    let stage = tempfile::Builder::new()
-        .prefix(".chrono-instructions-")
-        .tempdir_in(&root)
-        .map_err(|e| super::error(&root, e))?;
-    let plan = build_plan(
-        &root,
-        stage.path(),
+    transact(
         changes,
         directories,
         bindings,
-        64 * 1024 * 1024,
-        &fault,
-    )?;
-    fault.at("prepared")?;
-    let publication = install(&root, &plan, stage.path(), &fault);
-    let settlement = settle_effects(&root, stage.path(), &plan, publication.is_ok(), &fault);
-    match outcome(publication, settlement) {
-        Outcome::Published => {}
-        Outcome::RolledBack(err, published) => {
-            return Err(format!("{err}; published={published:?}; unrestored=[]"));
-        }
-        Outcome::Preserve(first, reason) => {
-            let retained = stage.keep();
-            let prefix = first.map(|e| format!("{e}; ")).unwrap_or_default();
-            return Err(format!(
-                "{prefix}{reason}; original staging retained at {}",
-                retained.display()
-            ));
-        }
-    }
-    stage
-        .close()
-        .map_err(|e| format!("instructions published; temporary cleanup failed: {e}"))?;
-    Ok(plan
-        .files
-        .iter()
-        .map(|entry| root.join(&entry.target))
-        .collect())
+        |bindings| check_bindings(&root, &bindings),
+        |changes, directories, bindings| {
+            // Take ownership immediately. TempDir's path-based Drop could otherwise
+            // remove a replacement or hide an error on an early return.
+            let stage = tempfile::Builder::new()
+                .prefix(".chrono-instructions-")
+                .tempdir_in(&root)
+                .map_err(|e| super::error(&root, e))?
+                .keep();
+            let handle = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+                .open(&stage)
+                .map_err(|e| super::error(&stage, e))?;
+            let pinned = handle.metadata().map_err(|e| super::error(&stage, e))?;
+            let plan = build_plan(
+                &root,
+                &stage,
+                changes,
+                directories,
+                bindings,
+                64 * 1024 * 1024,
+                &fault,
+            )
+            .and_then(|plan| {
+                fault.at("prepared")?;
+                Ok(plan)
+            });
+            let (status, files) = match plan {
+                Err(e) => (Err(e), Vec::new()),
+                Ok(plan) => {
+                    let publication = install(&root, &plan, &stage, &fault);
+                    let result = settle_install(publication, |committed| {
+                        settle_effects(&root, &stage, &plan, committed, &fault)
+                    });
+                    (Ok(result), plan.files)
+                }
+            };
+            let named = fs::symlink_metadata(&stage)
+                .map(|m| (m.is_dir(), m.dev(), m.ino()))
+                .map_err(|e| super::error(&stage, e));
+            let binding = bound_stage((pinned.dev(), pinned.ino()), named, || {
+                super::error(&stage, "staging directory identity changed; preserve it")
+            });
+            finish_stage(status, binding, || {
+                fs::remove_dir_all(&stage).map_err(|e| super::error(&stage, e))
+            })
+            .map_err(|failure| {
+                let cleanup = |first: String, error: Option<String>| match error {
+                    Some(e) => format!("{first}; temporary cleanup failed: {e}"),
+                    None => first,
+                };
+                match failure {
+                    StageError::Preparation(e, error) => cleanup(e, error),
+                    StageError::Published(e) => cleanup("instructions published".into(), Some(e)),
+                    StageError::RolledBack(e, published, error) => cleanup(
+                        format!("{e}; published={published:?}; unrestored=[]"),
+                        error,
+                    ),
+                    StageError::Preserve(first, reason, binding) => {
+                        let prefix = first.map(|e| format!("{e}; ")).unwrap_or_default();
+                        match binding {
+                            Some(e) => {
+                                format!("{prefix}{reason}; original staging location unknown: {e}")
+                            }
+                            None => format!(
+                                "{prefix}{reason}; original staging retained at {}",
+                                stage.display()
+                            ),
+                        }
+                    }
+                }
+            })?;
+            map_rows(files, |_, entry| Ok(root.join(entry.target)))
+        },
+    )
 }

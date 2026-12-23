@@ -24,6 +24,37 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn empty_transaction_rechecks_and_directory_only_work_stages(first: u8, later: u8) {
+    use policy::transaction::transact;
+    let check = |v: u8| -> (r: Result<(), u8>) ensures r == Err::<(),u8>(v), { Err(v) };
+    let stage = |_: Vec<u8>, _: Vec<u8>, _: u8| -> (r: Result<Vec<u8>, u8>)
+        ensures r == Err::<Vec<u8>,u8>(later), { Err(later) };
+    let empty = transact(Vec::new(), Vec::new(), first, check, stage);
+    assert(empty == Err::<Vec<u8>,u8>(first));
+    let dirs = transact(Vec::new(), vec![7u8], first, check, stage);
+    assert(dirs == Err::<Vec<u8>,u8>(later));
+}
+
+#[cfg(verus_keep_ghost)]
+fn lost_stage_and_cleanup_failures_keep_the_initial_error(first: u8, later: u8) {
+    use policy::transaction::{bound_stage, finish_stage, settle_install, Outcome, StageError};
+    let missing = bound_stage((1, 2), Err(first), || later);
+    assert(missing == Err::<(),u8>(first));
+    let changed = bound_stage((1, 2), Ok((true, 1, 3)),
+        || -> (e:u8) ensures e == later, { later });
+    let rollback = settle_install(Err(first), |committed: bool| -> (r: Result<u8, u8>)
+        ensures r == if committed { Err::<u8,u8>(later) } else { Ok(7u8) },
+        { if committed { Err(later) } else { Ok(7) } });
+    let lost = finish_stage(Ok(rollback), changed, || Ok(()));
+    assert(lost == Err::<(), StageError<u8,u8>>(StageError::RolledBack(first, 7u8, Some(later))));
+    let held = finish_stage(Ok(Outcome::<u8,u8>::Preserve(Some(first), later)), Ok(()), || Err(first));
+    assert(held == Err::<(),StageError<u8,u8>>(StageError::Preserve(Some(first), later, None)));
+    let failed = finish_stage(Err::<Outcome<u8,u8>,u8>(first), Ok(()),
+        || -> (r: Result<(),u8>) ensures r == Err::<(),u8>(later), { Err(later) });
+    assert(failed == Err::<(),StageError<u8,u8>>(StageError::Preparation(first, Some(later))));
+}
+
+#[cfg(verus_keep_ghost)]
 fn staged_bytes_count_all_rows_and_a_replaced_original() {
     use policy::transaction::*;
     let original = Snapshot { bytes: vec![8u8,9u8], mode: 0, identity: String::new() };
