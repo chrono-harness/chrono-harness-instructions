@@ -115,6 +115,71 @@ pub(crate) fn accept_value(occupied: bool, empty: bool) -> (ok: bool)
     ensures ok == (!occupied && !empty),
 { !occupied && !empty }
 
+/// Fold each complete OS pair once. Keep values opaque, including non-UTF-8 paths.
+pub(crate) struct Options<T> {
+    pub host: Option<T>, pub method: Option<T>, pub context: Option<T>, pub locale: Option<T>,
+}
+
+impl<T> Options<T> {
+    pub(crate) fn empty() -> (o: Self)
+        ensures o.host.is_none() && o.method.is_none() && o.context.is_none() && o.locale.is_none(),
+    { Self { host: None, method: None, context: None, locale: None } }
+
+    pub(crate) fn insert(self, key: InitOption, value: T, empty: bool) -> (out: Option<Self>)
+        ensures out == if empty { None } else {
+            match key {
+                InitOption::Host if self.host.is_none() => Some(Self { host: Some(value), ..self }),
+                InitOption::Method if self.method.is_none() => Some(Self { method: Some(value), ..self }),
+                InitOption::Context if self.context.is_none() => Some(Self { context: Some(value), ..self }),
+                InitOption::Locale if self.locale.is_none() => Some(Self { locale: Some(value), ..self }),
+                _ => None,
+            }
+        },
+    {
+        match key {
+            InitOption::Host if accept_value(self.host.is_some(), empty) =>
+                Some(Self { host: Some(value), ..self }),
+            InitOption::Method if accept_value(self.method.is_some(), empty) =>
+                Some(Self { method: Some(value), ..self }),
+            InitOption::Context if accept_value(self.context.is_some(), empty) =>
+                Some(Self { context: Some(value), ..self }),
+            InitOption::Locale if accept_value(self.locale.is_some(), empty) =>
+                Some(Self { locale: Some(value), ..self }),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) enum Generation<T> {
+    Init(T, Option<T>, Option<T>, Option<T>),
+    Generate(T),
+    Usage,
+}
+
+/// Only a complete, valid set containing a host may reach a writing operation.
+pub(crate) fn generation<T>(cmd: CommandRoute, pairs: Option<Options<T>>, trailing: bool)
+    -> (out: Generation<T>)
+    ensures out == match (cmd, pairs) {
+        (CommandRoute::Init, Some(o)) if !trailing && o.host.is_some() =>
+            Generation::Init(o.host.unwrap(), o.method, o.context, o.locale),
+        (CommandRoute::Generate, Some(o)) if !trailing && o.host.is_some() &&
+            o.method.is_none() && o.context.is_none() && o.locale.is_none() =>
+            Generation::Generate(o.host.unwrap()),
+        _ => Generation::Usage,
+    },
+{
+    if trailing { return Generation::Usage; }
+    let Some(Options { host: Some(host), method, context, locale }) = pairs else {
+        return Generation::Usage;
+    };
+    match cmd {
+        CommandRoute::Init => Generation::Init(host, method, context, locale),
+        CommandRoute::Generate if method.is_none() && context.is_none() && locale.is_none() =>
+            Generation::Generate(host),
+        _ => Generation::Usage,
+    }
+}
+
 pub(crate) fn distinct_sources(catalog: &[u8], context: &[u8], manifest: &[u8]) -> (ok: bool)
     ensures ok == (catalog@ != context@ && catalog@ != manifest@ && context@ != manifest@),
 {
@@ -1033,13 +1098,32 @@ pub mod test_support {
     }
 }
 
-/// CLI transport result; exit 0 complete, 2 usage, 1 input/generation/IO failure.
-#[derive(Debug)]
-#[cfg(not(verus_keep_ghost))]
+verus! {
+/// Only a successful command can publish data on stdout.
+#[cfg_attr(not(verus_keep_ghost), derive(Debug))]
 pub struct CliOutput {
     pub exit_code: u8,
     pub stdout: String,
     pub stderr: String,
+}
+
+impl CliOutput {
+    pub(crate) fn command(result: Result<String, String>) -> (out: Self)
+        ensures match result {
+            Ok(text) => out.exit_code == 0 && out.stdout == text && out.stderr@.len() == 0,
+            Err(cause) => out.exit_code == 1 && out.stdout@.len() == 0 && out.stderr == cause,
+        },
+    {
+        match result {
+            Ok(text) => Self { exit_code: 0, stdout: text, stderr: String::new() },
+            Err(cause) => Self { exit_code: 1, stdout: String::new(), stderr: cause },
+        }
+    }
+
+    pub(crate) fn usage(message: String) -> (out: Self)
+        ensures out.exit_code == 2 && out.stdout@.len() == 0 && out.stderr == message,
+    { Self { exit_code: 2, stdout: String::new(), stderr: message } }
+}
 }
 
 /// Accept OS paths without shell interpolation or UTF-8 conversion of arguments.
@@ -1054,48 +1138,42 @@ pub fn dispatch(args: &[OsString]) -> CliOutput {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ac341d450ab3f37307ea267cbf201c5b4c1adbb69628180afd7db43acd9cadf8 Execute route, option_kind and accept_value decisions using OS paths and streams and render localized diagnostics.
+// verus-boundary 7edb23abd151154e8273633a41fbafb967f78d63f910ef9909b352bd04312691 Feed OS pairs to option_kind and Options, invoke the selected route or generation and render CliOutput messages.
 fn dispatch_localized(
     args: &[OsString],
     locale: Option<&OsStr>,
     run: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
 ) -> CliOutput {
     let chinese = locale == Some(OsStr::new("zh-CN"));
-    let failure = |code: &str, cause: String, guidance: &str| CliOutput {
-        exit_code: 1,
-        stdout: String::new(),
-        stderr: if chinese {
+    let failure = |code: &str, cause: String, guidance: &str| {
+        if chinese {
             format!("{code}: {guidance}\n{cause}\n")
         } else {
             format!("{code}: {cause}\n")
-        },
-    };
-    let reply = |exit_code, stdout: String, stderr: String| CliOutput {
-        exit_code,
-        stdout,
-        stderr,
+        }
     };
     use CommandRoute as Cmd;
     let text = |i: usize| args.get(i).and_then(|v| v.to_str()).unwrap_or_default();
     let op = text(0);
     let command = route(args.len(), op, text(1), text(3), text(4));
     if let Cmd::Event = command {
-        return match github_event::command(op, std::io::stdin().lock()) {
-            Ok(output) => reply(0, output, String::new()),
-            Err(error) => failure(
-                "E_GITHUB_EVENT",
-                error,
-                match op {
-                    "machine" => {
-                        "无法取得公开机器名。请核对 ~/.chrono-harness/machine 的单行别名。"
-                    }
-                    "event-read" => {
-                        "无法读取事件。请提供原始正文，签名事件请使用 --trust 和完整原对象。"
-                    }
-                    _ => "无法生成事件。请核对 JSON 字段、各项标识和公开机器名。",
-                },
-            ),
-        };
+        return CliOutput::command(github_event::command(op, std::io::stdin().lock()).map_err(
+            |error| {
+                failure(
+                    "E_GITHUB_EVENT",
+                    error,
+                    match op {
+                        "machine" => {
+                            "无法取得公开机器名。请核对 ~/.chrono-harness/machine 的单行别名。"
+                        }
+                        "event-read" => {
+                            "无法读取事件。请提供原始正文，签名事件请使用 --trust 和完整原对象。"
+                        }
+                        _ => "无法生成事件。请核对 JSON 字段、各项标识和公开机器名。",
+                    },
+                )
+            },
+        ));
     }
     let signed = match command {
         Cmd::Verify => Some(
@@ -1117,14 +1195,11 @@ fn dispatch_localized(
         _ => None,
     };
     if let Some(result) = signed {
-        return match result {
-            Ok(output) => reply(0, format!("{output}\n"), String::new()),
-            Err(error) => failure(
+        return CliOutput::command(result.map(|output| format!("{output}\n")).map_err(|error| failure(
                 "E_GITHUB_EVENT",
                 error,
                 "签名或验签失败。请核对 GitHub 原对象、专用密钥和独立登记的公钥绑定。身份仍为未知。",
-            ),
-        };
+        )));
     }
     let download = |url: &str| inherit::download(url, run);
     let fetch = |reader| {
@@ -1148,9 +1223,8 @@ fn dispatch_localized(
         _ => None,
     };
     if let Some(result) = rule_result {
-        return match result {
-            Ok(text) => reply(0, text, String::new()),
-            Err(error) => failure(
+        return CliOutput::command(result.map_err(|error| {
+            failure(
                 "E_RULES",
                 error,
                 match args[0].to_str() {
@@ -1160,8 +1234,8 @@ fn dispatch_localized(
                     }
                     _ => "读取失败。请核对宿主的规则选择、来源和语言 en 或 zh-CN。",
                 },
-            ),
-        };
+            )
+        }));
     }
     if let Cmd::Help = command {
         let help = if chinese {
@@ -1169,19 +1243,18 @@ fn dispatch_localized(
         } else {
             include_str!("../help.txt")
         };
-        return reply(0, help.into(), String::new());
+        return CliOutput::command(Ok(help.into()));
     }
     if let Cmd::Version = command {
-        return reply(
-            0,
-            concat!("chrono-instructions ", env!("CARGO_PKG_VERSION"), "\n").into(),
-            String::new(),
-        );
+        return CliOutput::command(Ok(concat!(
+            "chrono-instructions ",
+            env!("CARGO_PKG_VERSION"),
+            "\n"
+        )
+        .into()));
     }
     let usage = || {
-        reply(
-            2,
-            String::new(),
+        CliOutput::usage(
             if chinese {
                 "E_USAGE: 请用 --help 核对命令和参数顺序。每个选项只能出现一次并须提供值。\n"
             } else {
@@ -1190,63 +1263,43 @@ fn dispatch_localized(
             .into(),
         )
     };
-    let is_init = match command {
-        Cmd::Init => true,
-        Cmd::Generate => false,
-        _ => return usage(),
-    };
-    let mut host = None;
-    let mut method = None;
-    let mut context = None;
-    let mut locale = None;
     let mut parts = args[1..].chunks_exact(2);
-    for pair in &mut parts {
-        let slot = match option_kind(is_init, pair[0].to_str().unwrap_or_default()) {
-            InitOption::Host => &mut host,
-            InitOption::Method => &mut method,
-            InitOption::Context => &mut context,
-            InitOption::Locale => &mut locale,
-            InitOption::Invalid => return usage(),
-        };
-        if !accept_value(slot.is_some(), pair[1].is_empty()) {
-            return usage();
-        }
-        *slot = Some(PathBuf::from(&pair[1]));
-    }
-    if !parts.remainder().is_empty() {
-        return usage();
-    }
-    let Some(host) = host else {
-        return usage();
-    };
-    let result = if is_init {
-        run_init(
-            &host,
-            method.as_deref(),
-            context.as_deref(),
-            locale.as_deref().map(Path::as_os_str),
+    let options = parts.try_fold(Options::empty(), |options, pair| {
+        let key = option_kind(
+            matches!(command, Cmd::Init),
+            pair[0].to_str().unwrap_or_default(),
+        );
+        options.insert(key, pair[1].as_os_str(), pair[1].is_empty())
+    });
+    let result = match generation(command, options, !parts.remainder().is_empty()) {
+        Generation::Init(host, method, context, locale) => run_init(
+            Path::new(host),
+            method.map(Path::new),
+            context.map(Path::new),
+            locale,
             Fault::default(),
-        )
-    } else {
-        generate(&host)
+        ),
+        Generation::Generate(host) => generate(Path::new(host)),
+        Generation::Usage => return usage(),
     };
-    match result {
-        Ok(paths) => reply(
-            0,
-            if chinese {
-                format!("已完成。已更改 {} 个文件，未运行判官。\n", paths.len())
-            } else {
-                format!(
-                    "complete: {} file(s) changed; no judges executed\n",
-                    paths.len()
+    CliOutput::command(
+        result
+            .map(|paths| {
+                if chinese {
+                    format!("已完成。已更改 {} 个文件，未运行判官。\n", paths.len())
+                } else {
+                    format!(
+                        "complete: {} file(s) changed; no judges executed\n",
+                        paths.len()
+                    )
+                }
+            })
+            .map_err(|e| {
+                failure(
+                    "E_GENERATION",
+                    e,
+                    "生成失败。请核对输入、清单和下列路径。如有回滚冲突，先保全原件再重试。",
                 )
-            },
-            String::new(),
-        ),
-        Err(e) => failure(
-            "E_GENERATION",
-            e,
-            "生成失败。请核对输入、清单和下列路径。如有回滚冲突，先保全原件再重试。",
-        ),
-    }
+            }),
+    )
 }
