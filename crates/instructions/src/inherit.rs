@@ -5,9 +5,29 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
-pub fn guide_state(unchanged: bool) -> (state: &'static str)
-    ensures state@ == if unchanged { "current"@ } else { "stale"@ },
-{ if unchanged { "current" } else { "stale" } }
+/// An AGENTS-only donor can supply a span, but it isn't an installed CLAUDE.md.
+pub(crate) fn guide_trace(length: Option<usize>, span: Option<(usize, usize)>, unchanged: bool)
+    -> (out: (&'static str, Vec<(usize, usize)>))
+    ensures match (length, span) {
+        (None, _) => out.0@ == "missing"@ && out.1@.len() == 0,
+        (Some(n), None) => out.0@ == "missing"@ &&
+            out.1@ == if n == 0 { seq![] } else { seq![(0usize, n)] },
+        (Some(n), Some((a, b))) =>
+            out.0@ == (if unchanged { "current"@ } else { "stale"@ }) &&
+            out.1@ == (if a > 0 { seq![(0usize, a)] } else { seq![] })
+                + (if b < n { seq![(b, n)] } else { seq![] }),
+    },
+{
+    let mut ranges = Vec::new();
+    let Some(n) = length else { return ("missing", ranges); };
+    let Some((start, end)) = span else {
+        if n > 0 { ranges.push((0, n)); }
+        return ("missing", ranges);
+    };
+    if start > 0 { ranges.push((0, start)); }
+    if end < n { ranges.push((end, n)); }
+    (if unchanged { "current" } else { "stale" }, ranges)
+}
 
 pub fn feed_locale(value: Option<&str>) -> (out: Option<(&'static str, &'static str)>)
     ensures match out {
@@ -298,15 +318,6 @@ fn inputs(root: &Path) -> Result<(Option<super::transaction::Snapshot>, Selectio
     Ok((selected, selection))
 }
 
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary aea5fb3041bd47b01f07d5f69b35536395b1e2d3ac59539cf20dd5f65ca2725e Assemble the managed UTF-8 block after safe_projection.
-fn managed_block(text: &str) -> Result<Vec<u8>, String> {
-    if !rule_selection::safe_projection(text.as_bytes(), super::RESERVED) {
-        return Err("upstream rules contain reserved guide delimiters".into());
-    }
-    Ok([super::BEGIN, &[LF], text.as_bytes(), super::END].concat())
-}
-
 /// Inspect the same projection as sync without creating a transaction or writing the guide.
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 8ce025b2f510ed4eee57997f3578a9911d613d6c82f1700b25bcc29afd4425f4 Bind the registered network loader to the trace reader.
@@ -333,7 +344,7 @@ pub(super) fn trace_embedded(root: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6874f8d5cf6d5358f6a7fa4c9caa71b8699973992289bd6683c7fd2aedaed2a9 Read host snapshots and encode the guide_state and exact marker offsets in the trace.
+// verus-boundary 13b7ad3cea68734300e999ac0de589ee5f9e7108365f7e42117509cc71ee2b6e Encode the host snapshot, guide_trace ranges and feed observations as JSON.
 fn trace_from(
     root: &Path,
     load: impl FnOnce(&str, &str) -> Result<(String, Vec<u8>), String>,
@@ -362,31 +373,21 @@ fn trace_from(
             );
         },
     )?;
-    let block = managed_block(&text)?;
-    let mut changes = Vec::new();
-    let alias = super::root_guides(root, &block, &mut changes)?;
-    let guide = changes
-        .iter()
-        .find(|change| change.path == root.join("CLAUDE.md"))
-        .ok_or("missing canonical guide projection")?;
-    let mut ranges = Vec::new();
-    let mut state = "missing";
-    let sha256 = guide.before.as_ref().map(|before| {
-        let bytes = &before.bytes;
-        // root_guides already required unambiguous, well-ordered delimiters.
-        match (
-            super::positions(bytes, super::BEGIN).first(),
-            super::positions(bytes, super::END).first(),
-        ) {
-            (Some(start), Some(end)) => {
-                state = guide_state(guide.unchanged());
-                ranges.extend([[0, *start], [end + super::END.len(), bytes.len()]]);
-            }
-            _ => ranges.push([0, bytes.len()]),
-        }
-        digest(bytes)
-    });
-    ranges.retain(|[a, b]| a < b);
+    let block = rule_selection::subscription_block(
+        text.as_bytes(),
+        super::RESERVED,
+        super::BEGIN,
+        super::END,
+    )?;
+    let roots = super::root_guides(root, &block)?;
+    let alias = roots.new_alias.is_none();
+    let before = roots.guide.before.as_ref();
+    let sha256 = before.map(|s| digest(&s.bytes));
+    let (state, ranges) = guide_trace(
+        before.map(|s| s.bytes.len()),
+        roots.old_span,
+        roots.guide.unchanged(),
+    );
     let observation = json!({
         "selection":{"path":CONFIG,"sha256":input.as_ref().map(|s| digest(&s.bytes)),"policy":selection},
         "source":source, "rules":rules,
@@ -399,7 +400,7 @@ fn trace_from(
 
 /// Publish a materialized guide while preserving host text and the literal root alias.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c44c26c9f49abbbb43387e34ab6a0bea895760105b18c906a264e637aaa31dbe Supply the captured selection digest to sync_inputs and bind its maps with the real guide paths and alias.
+// verus-boundary 6f1ed26d267926edcd13eb36e85afbda0e3a915788e47a7bd13710c103d7d76e Supply the captured selection digest to sync_inputs and bind its maps with the real guide paths and alias.
 pub(super) fn sync(
     host: &Path,
     fetch: impl FnOnce() -> Result<Vec<u8>, String>,
@@ -409,9 +410,15 @@ pub(super) fn sync(
     transaction::run(host, Fault::default(), |root| {
         let (selected, selection) = inputs(root)?;
         let text = read_selected(&selection, fetch, |_, _| {})?;
-        let block = managed_block(&text)?;
+        let block = rule_selection::subscription_block(
+            text.as_bytes(),
+            super::RESERVED,
+            super::BEGIN,
+            super::END,
+        )?;
         let mut changes = vec![];
-        let alias = super::root_guides(root, &block, &mut changes)?;
+        let roots = super::root_guides(root, &block)?;
+        let alias = super::stage_roots(&mut changes, roots.guide, roots.new_alias);
         let (observed, absent) = transaction::sync_inputs(
             CONFIG.to_owned(),
             MANIFEST.to_owned(),

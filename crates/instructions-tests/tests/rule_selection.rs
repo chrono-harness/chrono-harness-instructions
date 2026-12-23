@@ -120,6 +120,36 @@ fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn replacement_and_trace_keep_the_same_host_bytes(bytes: &[u8], block: &[u8],
+    start: usize, end: usize)
+    requires 0 < start < end < bytes.len(),
+{
+    use policy::{GuideEdit, splice, inherit::guide_trace};
+    let projected = splice(bytes, block, GuideEdit::Replace(start, end));
+    let changed = projected.unwrap();
+    let (state, ranges) = guide_trace(Some(bytes.len()), changed.old_span, false);
+    assert(state@ == "stale"@);
+    assert(ranges@ == seq![(0usize, start), (end, bytes.len())]);
+    assert(changed.bytes@ == bytes@.subrange(0, start as int)
+        + block@ + bytes@.subrange(end as int, bytes@.len() as int));
+    let donor = guide_trace(None, changed.old_span, true);
+    assert(donor.0@ == "missing"@ && donor.1@.len() == 0);
+}
+
+#[cfg(verus_keep_ghost)]
+fn both_regular_guides_require_comparison_and_only_a_missing_link_is_staged(a: u8, b: u8) {
+    use policy::host_paths::{guide_sources, stage_roots};
+    let pair = guide_sources(Some(&a), Some(&b));
+    let donor = guide_sources(None, Some(&b));
+    assert(pair == (Some(&a), Some(&b), false));
+    assert(donor == (Some(&b), None, true));
+    let mut changes = Vec::new();
+    let added = stage_roots(&mut changes, 1u8, Some(2u8));
+    let kept = stage_roots(&mut changes, 3u8, None);
+    assert(!added && kept && changes@ == seq![1u8, 2u8, 3u8]);
+}
+
+#[cfg(verus_keep_ghost)]
 fn only_missing_selection_defaults_to_all() {
     use policy::inherit::{Selection, host_directory, optional, subscriber};
     let invalid_host = host_directory(false);

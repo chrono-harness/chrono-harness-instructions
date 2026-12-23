@@ -542,59 +542,85 @@ use std::fs::{self, Permissions};
 use std::path::{Path, PathBuf};
 
 #[cfg(not(verus_keep_ghost))]
-pub(super) struct Snapshot {
+pub(super) type Change = FileChange<PathBuf>;
+
+verus! {
+pub(crate) struct Snapshot {
     pub bytes: Vec<u8>,
-    pub permissions: Permissions,
+    pub mode: u32,
     pub identity: String,
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(super) struct Change {
-    pub path: PathBuf,
+pub(crate) struct FileChange<P> {
+    pub path: P,
     pub before: Option<Snapshot>,
     pub after: After,
-    pub permissions: Option<Permissions>,
 }
 
-#[cfg(not(verus_keep_ghost))]
-pub(super) enum After {
-    Regular(Vec<u8>),
+pub(crate) enum After {
+    Regular(Vec<u8>, u32),
     RelativeAlias,
 }
 
-#[cfg(not(verus_keep_ghost))]
-impl Change {
-    // verus-boundary 1ea5dc08e309906954c5cccc33960d9723871056037ca84cc6686fa98976bed3 Build a native PathBuf change retaining the observed OS permissions.
-    pub fn new(path: PathBuf, before: Option<Snapshot>, after: Vec<u8>) -> Self {
-        let permissions = before.as_ref().map(|s| s.permissions.clone());
-        Self {
-            path,
-            before,
-            after: After::Regular(after),
-            permissions,
-        }
+impl<P> FileChange<P> {
+    pub(crate) fn new(path: P, before: Option<Snapshot>, after: Vec<u8>) -> (out: Self)
+        ensures out.path == path, out.before == before,
+            out.after == After::Regular(after, match before { Some(s) => s.mode, None => 0o600u32 }),
+    {
+        let mode = match &before { Some(s) => Some(s.mode), None => None };
+        Self::regular(path, before, after, mode)
     }
 
-    // verus-boundary f222efbd2873cc26e01d6af91ae5dbcc2ff57ae93096bda60e44737f4e755059 Construct a native relative symlink change without file permissions.
-    pub fn alias(path: PathBuf, before: Option<Snapshot>) -> Self {
-        Self {
-            path,
-            before,
-            after: After::RelativeAlias,
-            permissions: None,
-        }
+    /// A sole alternate guide supplies the mode without becoming the primary's old snapshot.
+    pub(crate) fn regular(path: P, before: Option<Snapshot>, after: Vec<u8>, mode: Option<u32>)
+        -> (out: Self)
+        ensures out.path == path, out.before == before,
+            out.after == After::Regular(after, match mode { Some(m) => m, None => 0o600u32 }),
+    {
+        let mode = match mode { Some(m) => m, None => 0o600 };
+        Self { path, before, after: After::Regular(after, mode) }
     }
 
-    // verus-boundary 1f58fa27ed8914e16b3c5ce0aeadeff75d1cdf25b2fb924f8ce2809f715dba5c Pass borrowed filesystem snapshot bytes to unchanged_content.
-    pub fn unchanged(&self) -> bool {
-        unchanged_content(
-            self.before.as_ref().map(|b| b.bytes.as_slice()),
-            match &self.after {
-                After::Regular(bytes) => Some(bytes.as_slice()),
-                After::RelativeAlias => None,
-            },
-        )
+    /// An existing literal alias is bound for rechecking and never replaced.
+    pub(crate) fn alias(path: P, before: Option<Snapshot>, installed: bool) -> (out: Option<Self>)
+        ensures if installed { out.is_none() }
+            else { out matches Some(c) && c.path == path && c.before == before && c.after is RelativeAlias },
+    {
+        if installed { return None; }
+        Some(Self { path, before, after: After::RelativeAlias })
     }
+
+    pub(crate) fn unchanged(&self) -> (same: bool)
+        ensures same == match (&self.before, &self.after) {
+            (Some(old), After::Regular(bytes, _)) => old.bytes@ == bytes@,
+            _ => false,
+        },
+    {
+        let old = match &self.before { Some(s) => Some(s.bytes.as_slice()), None => None };
+        let next = match &self.after {
+            After::Regular(bytes, _) => Some(bytes.as_slice()),
+            After::RelativeAlias => None,
+        };
+        unchanged_content(old, next)
+    }
+
+    /// The staging limit counts file contents and retained originals, including
+    /// a regular AGENTS.md that is about to become a symlink.
+    pub(crate) fn reserve_bytes(&self, left: u64) -> (out: Option<u64>)
+        ensures ({
+            let old = match &self.before { Some(s) => s.bytes@.len(), None => 0nat };
+            let new = match &self.after { After::Regular(bytes, _) => bytes@.len(), _ => 0nat };
+            match out { Some(rest) => rest + old + new == left, None => old + new > left }
+        }),
+    {
+        let old = match &self.before { Some(s) => s.bytes.len() as u64, None => 0 };
+        let new = match &self.after {
+            After::Regular(bytes, _) => bytes.len() as u64,
+            After::RelativeAlias => 0,
+        };
+        reserve(left, old, new)
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -743,7 +769,7 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cce8f095ae2fb949d955d7a339b1c1e9b10374648822fe6c8883031981d41e04 Keep the required absences and read paths for registered_object, check_object and literal_alias.
+// verus-boundary c7fefd1423cf1715cf1354773fd2129a54c211e5400131de82f44c926f68023f Keep the required absences and read paths for registered_object, check_object and literal_alias.
 pub(super) fn bind_inputs(
     root: &Path,
     inputs: BTreeMap<String, [u8; 32]>,
@@ -765,7 +791,7 @@ pub(super) fn bind_inputs(
         let expected = change.before.as_ref().map(|b| Object {
             identity: b.identity.clone(),
             bytes: Some(sha256(&b.bytes)),
-            mode: retained_mode(b.permissions.mode()),
+            mode: b.mode,
         });
         if !check_object(observe(&change.path), expected.as_ref())? {
             return Err(super::error(
@@ -914,7 +940,7 @@ fn target(root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dd557459f5991088e89784b8d948650426161a286714ea74fd87ce68dd24ab44 Create staged objects and backups after reserve admits all byte observations.
+// verus-boundary e9412ba438d48433c320e8dfcaf165a4238caab5644be74acb14bbe834873a04 Create staged objects and backups after reserve_bytes admits all file changes.
 fn build_plan(
     root: &Path,
     directory: &Path,
@@ -929,12 +955,8 @@ fn build_plan(
     let mut files = Vec::new();
     let mut left = byte_limit;
     for change in &changes {
-        let old = change.before.as_ref().map_or(0, |b| b.bytes.len() as u64);
-        let new = match &change.after {
-            After::Regular(bytes) => bytes.len() as u64,
-            After::RelativeAlias => 0,
-        };
-        left = reserve(left, old, new)
+        left = change
+            .reserve_bytes(left)
             .ok_or("instruction staging exceeds declared output byte limit")?;
     }
     for destination in directories.iter().chain(changes.iter().map(|c| &c.path)) {
@@ -970,7 +992,7 @@ fn build_plan(
         let before = change.before.as_ref().map(|b| Object {
             identity: b.identity.clone(),
             bytes: Some(sha256(&b.bytes)),
-            mode: retained_mode(b.permissions.mode()),
+            mode: b.mode,
         });
         if observe(&target(root, &name)?)? != before {
             return Err(super::error(
@@ -980,24 +1002,14 @@ fn build_plan(
         }
         let next = directory.join(format!("next-{i}"));
         match change.after {
-            After::Regular(bytes) => write(
-                &next,
-                &bytes,
-                change
-                    .permissions
-                    .map_or(0o600, |p| retained_mode(p.mode())),
-            )?,
+            After::Regular(bytes, mode) => write(&next, &bytes, mode)?,
             After::RelativeAlias => {
                 symlink("CLAUDE.md", &next).map_err(|e| super::error(&next, e))?
             }
         }
         let backup = if let Some(before) = change.before {
             let path = directory.join(format!("original-{i}"));
-            write(
-                &path,
-                &before.bytes,
-                retained_mode(before.permissions.mode()),
-            )?;
+            write(&path, &before.bytes, before.mode)?;
             observe(&path)?
         } else {
             None

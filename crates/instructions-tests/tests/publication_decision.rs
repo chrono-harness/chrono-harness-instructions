@@ -24,6 +24,25 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn replacing_a_regular_guide_with_an_alias_needs_the_original_bytes(before: policy::transaction::Snapshot)
+    requires before.bytes@.len() > 0,
+{
+    use policy::transaction::{After, FileChange};
+    let length = before.bytes.len() as u64;
+    let kept = FileChange::alias(1u8, None, true);
+    assert(kept.is_none());
+    let alias = FileChange::alias(1u8, Some(before), false).unwrap();
+    let skipped = alias.unchanged();
+    let short = alias.reserve_bytes(length - 1);
+    let exact = alias.reserve_bytes(length);
+    assert(!skipped && short.is_none() && exact == Some(0u64));
+    let fresh = FileChange::new(2u8, None, Vec::new());
+    let donor = FileChange::regular(3u8, None, Vec::new(), Some(0o640));
+    assert(fresh.after matches After::Regular(_, m) && m == 0o600);
+    assert(donor.after matches After::Regular(_, m) && m == 0o640);
+}
+
+#[cfg(verus_keep_ghost)]
 fn subscriber_binds_the_digest_or_both_absences(bytes: [u8; 32]) {
     use policy::transaction::sync_inputs;
     let (saved, absent) = sync_inputs(1u8, 2u8, Some(bytes));

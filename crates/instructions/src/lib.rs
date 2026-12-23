@@ -126,9 +126,35 @@ pub(crate) fn valid_alias(literal: bool, regular: bool) -> (ok: bool)
     ensures ok == (literal && regular),
 { literal && regular }
 
-pub(crate) fn from_agents(primary: bool, alternate: bool) -> (use_alternate: bool)
-    ensures use_alternate == (!primary && alternate),
-{ !primary && alternate }
+/// Prefer CLAUDE for text and permissions. A second regular root must agree
+/// after rendering, even when the old managed blocks differed.
+pub(crate) fn guide_sources<'a, T>(primary: Option<&'a T>, alternate: Option<&'a T>)
+    -> (out: (Option<&'a T>, Option<&'a T>, bool))
+    ensures out.0 == if primary.is_some() { primary } else { alternate },
+        out.1 == if primary.is_some() { alternate } else { None },
+        out.2 == (primary.is_none() && alternate.is_some()),
+{
+    match primary {
+        Some(_) => (primary, alternate, false),
+        None => (alternate, None, alternate.is_some()),
+    }
+}
+
+/// The installed alias stays bound when there is no alias change to stage.
+pub(crate) fn stage_roots<T>(changes: &mut Vec<T>, guide: T, new_alias: Option<T>) -> (bound: bool)
+    ensures bound == new_alias.is_none(),
+        final(changes)@ == match new_alias {
+            Some(link) => old(changes)@.push(guide).push(link),
+            None => old(changes)@.push(guide),
+        },
+{
+    changes.push(guide);
+    if let Some(link) = new_alias {
+        changes.push(link);
+        return false;
+    }
+    true
+}
 
 pub(crate) enum PathUse { Allowed, NonCanonical, Reserved, ExternalSource }
 
@@ -303,7 +329,7 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5405b4b0bf42cdb2b832a966a410d0b35058630160ac5ac73a1f5a2b3c0c2b40 Supply filesystem metadata, identity and bytes to regular_input and stable_read.
+// verus-boundary 0364a984c19b3e8ee6225107b12bdda99a68812ed5a515be0d6f33da46191454 Supply filesystem metadata, identity and bytes to regular_input and stable_read.
 fn regular(path: &Path) -> Result<Option<Snapshot>, String> {
     let Some(meta) = metadata(path)? else {
         return Ok(None);
@@ -327,7 +353,7 @@ fn regular(path: &Path) -> Result<Option<Snapshot>, String> {
     }
     Ok(Some(Snapshot {
         bytes,
-        permissions: meta.permissions(),
+        mode: transaction::retained_mode(meta.mode()),
         identity,
     }))
 }
@@ -341,44 +367,23 @@ fn utf8(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4495964dc6601ca5f513a213650cfeefe4f4ba29717aed3316bbe520b418ec98 Splice byte buffers according to positions and guide_edit.
-fn render(path: &Path, bytes: &[u8], block: &[u8]) -> Result<Vec<u8>, String> {
-    use rule_selection::GuideEdit;
+// verus-boundary 7e87926d2fce1baebe48c7be701ae2e041a8a3031ff640ca1f8619a8d7d04cb6 Bind literal marker offsets to guide_edit and splice, and attach the native source path on failure.
+fn render(path: &Path, bytes: &[u8], block: &[u8]) -> Result<rule_selection::Projection, String> {
     let reserved = positions(bytes, RESERVED);
     let (starts, ends) = if reserved.is_empty() {
         (Vec::new(), Vec::new())
     } else {
         (positions(bytes, BEGIN), positions(bytes, END))
     };
-    match rule_selection::guide_edit(
+    let edit = rule_selection::guide_edit(
         bytes,
         reserved.len(),
         &starts,
         &ends,
         BEGIN.len(),
         END.len(),
-    ) {
-        GuideEdit::Append(separator) => {
-            let mut result = bytes.to_vec();
-            if separator {
-                result.push(b'\n');
-            }
-            result.extend_from_slice(block);
-            result.push(b'\n');
-            Ok(result)
-        }
-        GuideEdit::Replace(start, end) => {
-            let mut result = bytes[..start].to_vec();
-            result.extend_from_slice(block);
-            result.extend_from_slice(&bytes[end..]);
-            Ok(result)
-        }
-        GuideEdit::Malformed => Err(error(path, "malformed or duplicate managed delimiters")),
-        GuideEdit::InvalidLine => Err(error(
-            path,
-            "managed delimiters must be ordered standalone lines",
-        )),
-    }
+    );
+    rule_selection::splice(bytes, block, edit).map_err(|e| error(path, e))
 }
 
 // Canonical lexical paths keep the registry unambiguous; existing ancestors are
@@ -541,7 +546,7 @@ fn raw_manifest(locale: &str) -> Result<Manifest, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b4216b4d57d5024079e8daa609388a72f45f9737707e09641e7b00a7606a44da Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
+// verus-boundary f8bf7152e6ac4be199401299ad1792bad2e5c221e74bee282ec6c2ac571a2f67 Read filesystem and Serde snapshots for registration, distinct_sources, claim_path, alias_conflict, accepts_override and the validated catalog composition.
 fn prepare(
     host: &Path,
     mut selected: Option<InitSources>,
@@ -784,7 +789,8 @@ fn prepare(
         .find(|(o, _)| o.format == Format::RootGuide)
         .unwrap()
         .1;
-    let alias = root_guides(&root, block, &mut changes)?;
+    let roots = root_guides(&root, block)?;
+    let alias = stage_roots(&mut changes, roots.guide, roots.new_alias);
     for (output, after) in rendered {
         if output.format == Format::RootGuide {
             continue;
@@ -814,8 +820,15 @@ fn prepare(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4c9454566aa96b5abd2fbc077b6265875448f07d2648d73f5014af745613cf2f Inspect host files and the literal symlink and apply valid_alias, from_agents and consolidate_guides.
-fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<bool, String> {
+struct RootGuides {
+    guide: Change,
+    new_alias: Option<Change>,
+    old_span: Option<(usize, usize)>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary fec6b773d3a98d2c3c15479c241788409abc08becd558338179b9f192b87cf0e Inspect the host files and literal symlink for valid_alias, guide_sources and consolidate_guides.
+fn root_guides(root: &Path, block: &[u8]) -> Result<RootGuides, String> {
     let agents = root.join("AGENTS.md");
     let claude = root.join("CLAUDE.md");
     let alias = metadata(&agents)?.is_some_and(|m| m.file_type().is_symlink());
@@ -837,34 +850,26 @@ fn root_guides(root: &Path, block: &[u8], changes: &mut Vec<Change>) -> Result<b
     } else {
         regular(&agents)?
     };
-    // Sole AGENTS is a donor. For two regular roots, compare prospective bytes,
-    // so stale owned blocks do not cause a conflict but different host text does.
-    let donor = claude_before.as_ref().or(agents_before.as_ref());
-    let donor_path = if from_agents(claude_before.is_some(), agents_before.is_some()) {
-        &agents
-    } else {
-        &claude
-    };
-    let after = render(donor_path, donor.map_or(&[], |s| s.bytes.as_slice()), block)?;
-    let other = match (&claude_before, &agents_before) {
-        (Some(_), Some(before)) => Some(render(&agents, &before.bytes, block)?),
-        _ => None,
-    };
-    let after = rule_selection::consolidate_guides(after, other.as_deref()).map_err(|()| {
+    let (donor, compare, from_agents) =
+        guide_sources(claude_before.as_ref(), agents_before.as_ref());
+    let donor_path = if from_agents { &agents } else { &claude };
+    let projected = render(donor_path, donor.map_or(&[], |s| s.bytes.as_slice()), block)?;
+    let other = compare
+        .map(|s| render(&agents, &s.bytes, block))
+        .transpose()?;
+    let after = rule_selection::consolidate_guides(projected.bytes, other.as_ref().map(|p| p.bytes.as_slice())).map_err(|()| {
         format!(
             "{} and {}: conflicting host-owned content; deliberately consolidate preserved text in CLAUDE.md, then align AGENTS.md or remove the redundant regular AGENTS.md before retrying",
             agents.display(),
             claude.display()
         )
     })?;
-    let permissions = donor.map(|s| s.permissions.clone());
-    let mut guide = Change::new(claude, claude_before, after);
-    guide.permissions = permissions;
-    changes.push(guide);
-    if !alias {
-        changes.push(Change::alias(agents, agents_before));
-    }
-    Ok(alias)
+    let mode = donor.map(|s| s.mode);
+    Ok(RootGuides {
+        guide: Change::regular(claude, claude_before, after, mode),
+        new_alias: Change::alias(agents, agents_before, alias),
+        old_span: projected.old_span,
+    })
 }
 
 /// Retain exact selected UTF-8 bytes and publish the literal root guide and relative alias.
