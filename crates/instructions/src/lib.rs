@@ -934,9 +934,13 @@ pub mod test_support {
         super::publication_decision::observation::observe(operation)
     }
 
-    // verus-boundary 9f0cd1554ded5072ae1b5ccc4dc893435588e5508fefedfe0b27e8423841c583 Supply the fixture locale to the native CLI adapter.
-    pub fn dispatch_in(args: &[std::ffi::OsString], locale: &str) -> super::CliOutput {
-        super::dispatch_localized(args, Some(std::ffi::OsStr::new(locale)))
+    // verus-boundary babf72e9c1a244c869e2460b163dc2a4478fcd0e71eeaca5785261ca49e230e1 Supply the fixture locale and command runner to the native CLI adapter.
+    pub fn dispatch_in(
+        args: &[std::ffi::OsString],
+        locale: Option<&std::ffi::OsStr>,
+        run: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+    ) -> super::CliOutput {
+        super::dispatch_localized(args, locale, run)
     }
 
     // verus-boundary 0a74a6616839d33657813628d4a7e165cd81afdb164e5cdf8953edd529c794ad Deserialize embedded catalog fixtures for the publication tests.
@@ -954,12 +958,12 @@ pub mod test_support {
         super::inherit::read(root, fetch)
     }
 
-    // verus-boundary 2d6685bc3fa0048c1608cc53aedda6bf384c79678447a83f3ab9e9188d6ea588 Inject test-only feed bytes into the trace adapter.
+    // verus-boundary 82f10611294f4d8dc86ecac9ca5d64b97485caa59a5f54159642825087d99d7b Inject test-only feed bytes into the trace adapter.
     pub fn trace_rules(
         root: &std::path::Path,
         fetch: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<String, String> {
-        super::inherit::trace(root, |_| fetch())
+        super::inherit::trace(root, None, |_| fetch())
     }
 
     // verus-boundary 6c48dfd59232d9ca4fa0482d671c55509101ead62827a31a4a05231d98ea24ae Run the filesystem sync operation with a supplied test reader.
@@ -1040,17 +1044,22 @@ pub struct CliOutput {
 
 /// Accept OS paths without shell interpolation or UTF-8 conversion of arguments.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c9a165b14d479b71755786841fa4ba93493c5b6ddbcfcc6b2f556abfa0228baf Read the OS locale and pass it to the command adapter.
+// verus-boundary f2d2c302512c5e9a7578a27a858ea6c0ab34f3e174b4712f2af4b931fa5d5138 Read the OS locale and pass it to the command adapter.
 pub fn dispatch(args: &[OsString]) -> CliOutput {
     dispatch_localized(
         args,
         std::env::var_os("CHRONO_INSTRUCTIONS_LOCALE").as_deref(),
+        std::process::Command::output,
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d4590d3ad376c1f7b747f7aa3e493841156ef2f0f3f2ec349ca2638a71d9bc54 Execute route, option_kind and accept_value decisions using OS paths and streams and render localized diagnostics.
-fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
+// verus-boundary ac341d450ab3f37307ea267cbf201c5b4c1adbb69628180afd7db43acd9cadf8 Execute route, option_kind and accept_value decisions using OS paths and streams and render localized diagnostics.
+fn dispatch_localized(
+    args: &[OsString],
+    locale: Option<&OsStr>,
+    run: impl FnOnce(&mut std::process::Command) -> std::io::Result<std::process::Output>,
+) -> CliOutput {
     let chinese = locale == Some(OsStr::new("zh-CN"));
     let failure = |code: &str, cause: String, guidance: &str| CliOutput {
         exit_code: 1,
@@ -1117,10 +1126,16 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
             ),
         };
     }
+    let download = |url: &str| inherit::download(url, run);
+    let fetch = |reader| {
+        let (_, filename) = inherit::endpoint(locale)?;
+        inherit::fetch(filename, reader).map(|(_, bytes)| bytes)
+    };
     let rule_result = match command {
         Cmd::Sync => {
-            Some(inherit::sync(Path::new(&args[2]), inherit::fetch).map(|_| String::new()))
+            Some(inherit::sync(Path::new(&args[2]), || fetch(download)).map(|_| String::new()))
         }
+        Cmd::Rules => Some(inherit::read(Path::new(&args[2]), || fetch(download))),
         Cmd::Publish => Some(inherit::publish("zh-CN")),
         Cmd::Localized => Some(
             args[2]
@@ -1128,9 +1143,8 @@ fn dispatch_localized(args: &[OsString], locale: Option<&OsStr>) -> CliOutput {
                 .ok_or_else(|| "invalid locale".to_owned())
                 .and_then(inherit::publish),
         ),
-        Cmd::Trace => Some(inherit::trace(Path::new(&args[2]), inherit::download)),
-        Cmd::Embedded => Some(inherit::trace_embedded(Path::new(&args[2]))),
-        Cmd::Rules => Some(inherit::read(Path::new(&args[2]), inherit::fetch)),
+        Cmd::Trace => Some(inherit::trace(Path::new(&args[2]), locale, download)),
+        Cmd::Embedded => Some(inherit::trace_embedded(Path::new(&args[2]), locale)),
         _ => None,
     };
     if let Some(result) = rule_result {
