@@ -526,7 +526,7 @@ fn raw_manifest(locale: &str) -> Result<Manifest, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary e8267eb7e8632b81d99fc74e0c7fe9b8798a29c6b03b7d14e187b90bfba21534 Supply filesystem and Serde snapshots to path, registration, override, in_order rendering and projection ownership decisions.
+// verus-boundary 896be5c7f3d9e7f3b25172f1e9db5cbe79a8c61945843cd68fa915f1633937dc Supply filesystem and Serde snapshots to path, registration, override, collect_rendered, map_rows, finish_changes and bind_inputs.
 fn prepare(
     host: &Path,
     mut selected: Option<InitSources>,
@@ -740,49 +740,44 @@ fn prepare(
     for (path, bytes) in pending {
         changes.push(Change::new(root.join(path), None, bytes));
     }
-    let rendered = catalog::in_order(&manifest.outputs, Vec::new(), |mut rendered, _, output| {
-        let catalog::Composition {
-            markdown: body,
-            locale,
-            ..
-        } = cat.compose(output, &files)?;
-        if output.format == Format::RootGuide {
-            rendered.push((output, managed_block(&manifest, &locale.root_frame, &body)));
-        } else {
-            rendered.push((output, output.projection(&locale.projection_notice, &body)));
-        }
-        Ok::<_, String>(rendered)
-    })?;
-    let block = &rendered
-        .iter()
-        .find(|(o, _)| o.format == Format::RootGuide)
-        .unwrap()
-        .1;
-    let roots = root_guides(&root, block)?;
+    let (block, extras) = catalog::in_order(
+        &manifest.outputs,
+        (None, Vec::new()),
+        |(mut block, mut extras), _, output| {
+            let catalog::Composition {
+                markdown: body,
+                locale,
+                ..
+            } = cat.compose(output, &files)?;
+            let bytes = if output.format == Format::RootGuide {
+                managed_block(&manifest, &locale.root_frame, &body)
+            } else {
+                output.projection(&locale.projection_notice, &body)
+            };
+            output.collect_rendered(bytes, &mut block, &mut extras);
+            Ok::<_, String>((block, extras))
+        },
+    )?;
+    let roots = root_guides(&root, &block.unwrap())?;
     let alias = stage_roots(&mut changes, roots.guide, roots.new_alias);
-    for (output, after) in rendered {
-        if output.format == Format::RootGuide {
-            continue;
-        }
+    let outputs = transaction::map_rows(extras, |_, (output, after)| {
         let path = root.join(&output.path);
         let before = regular(&path)?;
         if let Some(existing) = &before {
             output.check_owned(&existing.bytes)?;
         }
-        changes.push(Change::new(path, before, after));
-    }
-    if new_manifest {
-        changes.push(Change::new(
+        Ok::<_, String>(Change::new(path, before, after))
+    })?;
+    let changes = transaction::finish_changes(changes, outputs, new_manifest, || {
+        Ok::<_, String>(Change::new(
             manifest_path,
             manifest_before,
             catalog::bytes(&manifest)?,
-        ));
-    }
-    let unchanged = changes.iter().filter(|c| c.unchanged()).collect();
-    let mut bindings =
-        transaction::bind_inputs(&root, observed_inputs, BTreeMap::new(), unchanged, alias)?;
+        ))
+    })?;
+    let (changes, mut bindings) =
+        transaction::bind_inputs(&root, observed_inputs, BTreeMap::new(), changes, alias)?;
     bindings.external = external;
-    changes.retain(|c| !c.unchanged());
     let mut directories: Vec<_> = directories.into_iter().collect();
     directories.sort_by_key(|p| p.components().count());
     Ok((changes, directories, bindings))

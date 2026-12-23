@@ -295,6 +295,25 @@ pub(crate) fn install_plan<T, E, C: FnOnce() -> Result<(), E>, F: Fn(bool, usize
     install_group(files, true, &visit)?;
     check_final()
 }
+/// Registered inputs precede unchanged destinations (including the literal alias).
+/// External observations are made only after both local groups succeed.
+pub(crate) fn recheck<T, X, E, F: Fn(bool, usize, &T) -> Result<(), E>,
+    G: Fn(bool, usize, &X) -> Result<(), E>>(
+    inputs: &[T], retained: &[T], external: &[X], local: F, outside: G,
+) -> (out: Result<(), E>)
+    requires forall|f:bool, i:usize, t:&T| local.requires((f,i,t)),
+        forall|f:bool, i:usize, x:&X| outside.requires((f,i,x)),
+    ensures (out.is_err() && installed_group(inputs, false, &local, out)) ||
+        (installed_group(inputs, false, &local, Ok::<(),E>(())) &&
+            ((out.is_err() && installed_group(retained, true, &local, out)) ||
+            (installed_group(retained, true, &local, Ok::<(),E>(())) &&
+                installed_group(external, false, &outside, out)))),
+{
+    install_group(inputs, false, &local)?;
+    install_group(retained, true, &local)?;
+    install_group(external, false, &outside)
+}
+
 
 pub(crate) struct ExternalInput {
     pub requested: Vec<u8>,
@@ -536,6 +555,177 @@ pub(crate) fn same_observation(
 }
 }
 
+verus! {
+#[verifier::prophetic]
+pub(crate) open spec fn mapped<A, B, E, F: Fn(usize, A) -> Result<B, E>>(
+    rows: Seq<A>, visit: &F, prefix: Seq<B>,
+) -> bool {
+    prefix.len() <= rows.len() && forall|i: int| 0 <= i < prefix.len() ==>
+        #[trigger] visit.ensures((i as usize, rows[i]), Ok::<B, E>(prefix[i]))
+}
+
+/// Move each owned row into its consumer. A failure records the whole successful prefix.
+pub(crate) fn map_rows<A, B, E, F: Fn(usize, A) -> Result<B, E>>(
+    rows: Vec<A>, visit: F,
+) -> (out: Result<Vec<B>, E>)
+    requires forall|i: usize, row: A| visit.requires((i, row)),
+    ensures match out {
+        Ok(done) => done.len() == rows.len() && mapped(rows@, &visit, done@),
+        Err(e) => rejected(rows@, &visit, e),
+    },
+{
+    let ghost source = rows@;
+    let mut done = Vec::with_capacity(rows.len());
+    let mut remaining = rows;
+    remaining.reverse();
+    while !remaining.is_empty()
+        invariant
+            source == rows@,
+            remaining.len() + done.len() == source.len(),
+            forall|i: int| 0 <= i < remaining.len() ==> #[trigger] remaining@[i] == source[source.len()-1-i],
+            mapped(source, &visit, done@),
+            forall|i: usize, row: A| visit.requires((i, row)),
+        decreases remaining.len(),
+    {
+        let i = done.len();
+        assert(remaining@[remaining.len()-1] == source[i as int]);
+        let row = remaining.pop().unwrap();
+        let result = visit(i, row);
+        assert(visit.ensures((i, source[i as int]), result));
+        let value = match result {
+            Err(e) => {
+                assert(mapped(source, &visit, done@));
+                assert(visit.ensures((done@.len() as usize, source[done@.len() as int]), Err::<B,E>(e)));
+                assert(rejected(source, &visit, e));
+                return Err(e);
+            }
+            Ok(value) => value,
+        };
+        let ghost previous = done@;
+        done.push(value);
+        assert forall|j: int| 0 <= j < done.len() implies
+            #[trigger] visit.ensures((j as usize, source[j]), Ok::<B,E>(done@[j])) by {
+            if j < i { assert(visit.ensures((j as usize, source[j]), Ok::<B,E>(previous[j]))); }
+        }
+    }
+    Ok(done)
+}
+
+pub(crate) open spec fn same_bytes<P>(c: FileChange<P>) -> bool {
+    match (c.before, c.after) {
+        (Some(old), After::Regular(bytes, _)) => old.bytes@ == bytes@,
+        _ => false,
+    }
+}
+
+/// New registration follows all outputs. Retained registration needs no encoding.
+pub(crate) fn finish_changes<T, E, F: FnOnce() -> Result<T,E>>(
+    mut initial: Vec<T>, mut outputs: Vec<T>, register: bool, manifest: F,
+) -> (out: Result<Vec<T>, E>)
+    requires manifest.requires(()),
+    ensures if register {
+        match out {
+            Ok(all) => exists|last:T| #[trigger] manifest.ensures((), Ok::<T,E>(last))
+                && all@ == (initial@ + outputs@).push(last),
+            Err(e) => manifest.ensures((), Err::<T,E>(e)),
+        }
+    } else { out matches Ok(all) && all@ == initial@ + outputs@ },
+{
+    initial.append(&mut outputs);
+    if register {
+        let result = manifest();
+        assert(manifest.ensures((), result));
+        let last = result?;
+        initial.push(last);
+    }
+    Ok(initial)
+}
+
+pub(crate) open spec fn selected_changes<P>(rows: Seq<FileChange<P>>, keep: bool)
+    -> Seq<FileChange<P>>
+    decreases rows.len(),
+{
+    if rows.len() == 0 { Seq::empty() } else {
+        let tail = selected_changes(rows.skip(1), keep);
+        if same_bytes(rows[0]) == keep { seq![rows[0]] + tail } else { tail }
+    }
+}
+
+/// Both subsequences retain the exact publication order. Compare each pair of byte buffers once.
+pub(crate) fn partition<P>(mut rows: Vec<FileChange<P>>)
+    -> (out: (Vec<FileChange<P>>, Vec<FileChange<P>>))
+    ensures out.0@ == selected_changes(rows@, false), out.1@ == selected_changes(rows@, true),
+{
+    let ghost source = rows@;
+    let mut write = Vec::new();
+    let mut keep = Vec::new();
+    while !rows.is_empty()
+        invariant rows.len() <= source.len(), rows@ == source.take(rows.len() as int),
+            write@.reverse() == selected_changes(source.skip(rows.len() as int), false),
+            keep@.reverse() == selected_changes(source.skip(rows.len() as int), true),
+        decreases rows.len(),
+    {
+        let ghost n = rows.len() as int;
+        let ghost w = write@;
+        let ghost k = keep@;
+        let change = rows.pop().unwrap();
+        if change.unchanged() { keep.push(change); }
+        else { write.push(change); }
+        proof {
+            let rest = source.skip(n-1);
+            assert(rest.skip(1) =~= source.skip(n));
+            assert(rows@ =~= source.take(n-1));
+            assert(w.push(change).reverse() =~= seq![change] + w.reverse());
+            assert(k.push(change).reverse() =~= seq![change] + k.reverse());
+        }
+    }
+    assert(source.skip(0) =~= source);
+    write.reverse();
+    keep.reverse();
+    (write, keep)
+}
+}
+
+verus! {
+#[verifier::prophetic]
+pub(crate) open spec fn rejected<A,B,E,F: Fn(usize, A) -> Result<B,E>>(
+    rows: Seq<A>, visit: &F, error: E,
+) -> bool {
+    exists|prefix: Seq<B>| #[trigger] mapped(rows, visit, prefix)
+        && prefix.len() < rows.len()
+        && visit.ensures((prefix.len() as usize, rows[prefix.len() as int]), Err::<B,E>(error))
+}
+
+pub(crate) fn bind_groups<A,B,T,E,F: Fn(usize, A) -> Result<T,E>,
+    G: Fn(usize, B) -> Result<T,E>, H: FnOnce() -> Result<T,E>>(
+    inputs: Vec<A>, retained: Vec<B>, alias: bool, read: F, keep: G, link: H,
+) -> (out: Result<(Vec<T>, Vec<T>, Option<T>), E>)
+    requires forall|i: usize, a: A| read.requires((i,a)),
+        forall|i: usize, b: B| keep.requires((i,b)), link.requires(()),
+    ensures match out {
+        Ok((a,b,c)) => a.len() == inputs.len() && b.len() == retained.len()
+            && mapped(inputs@, &read, a@) && mapped(retained@, &keep, b@)
+            && match c { Some(t) => alias && link.ensures((), Ok::<T,E>(t)), None => !alias },
+        Err(e) => rejected(inputs@, &read, e)
+            || (exists|a: Seq<T>| a.len() == inputs.len() && #[trigger] mapped(inputs@, &read, a)
+                && (rejected(retained@, &keep, e) ||
+                    (exists|b: Seq<T>| b.len() == retained.len() && #[trigger] mapped(retained@, &keep, b)
+                        && alias && link.ensures((), Err::<T,E>(e))))),
+    },
+{
+    let a = map_rows(inputs, read)?;
+    assert(mapped(inputs@, &read, a@));
+    let b = map_rows(retained, keep)?;
+    assert(mapped(retained@, &keep, b@));
+    let c = if alias {
+        let result = link();
+        assert(link.ensures((), result));
+        Some(result?)
+    } else { None };
+    Ok((a,b,c))
+}
+}
+
 #[cfg(not(verus_keep_ghost))]
 use std::fs::{self, Permissions};
 #[cfg(not(verus_keep_ghost))]
@@ -698,8 +888,8 @@ struct Plan {
 #[cfg(not(verus_keep_ghost))]
 #[derive(Default)]
 pub(super) struct Bindings {
-    inputs: BTreeMap<String, Object>,
-    unchanged: BTreeMap<String, Option<Object>>,
+    inputs: Vec<(String, Option<Object>)>,
+    unchanged: Vec<(String, Option<Object>)>,
     pub external: Vec<ExternalInput>,
 }
 
@@ -769,55 +959,63 @@ pub(super) fn external_input(path: &Path) -> Result<(Vec<u8>, ExternalInput), St
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c7fefd1423cf1715cf1354773fd2129a54c211e5400131de82f44c926f68023f Keep the required absences and read paths for registered_object, check_object and literal_alias.
+// verus-boundary 2f1d6a2113adf047a325194a09acda22263d39746fb9590dc3835c9d3784bdcc Supply sorted inputs, object observations and literal alias metadata to map_rows and bind_groups.
 pub(super) fn bind_inputs(
     root: &Path,
     inputs: BTreeMap<String, [u8; 32]>,
     absent: BTreeMap<String, Option<Object>>,
-    unchanged: Vec<&Change>,
+    changes: Vec<Change>,
     alias: bool,
-) -> Result<Bindings, String> {
-    let mut bound = Bindings {
-        unchanged: absent,
-        ..Bindings::default()
+) -> Result<(Vec<Change>, Bindings), String> {
+    let (write, unchanged) = partition(changes);
+    let (inputs, destinations, link) = bind_groups(
+        inputs.into_iter().collect::<Vec<(String, [u8; 32])>>(),
+        unchanged,
+        alias,
+        |_, (name, digest)| {
+            let path = target(root, &name)?;
+            let object = registered_object(observe(&path)?, &digest)
+                .map_err(|message| super::error(&path, message))?;
+            Ok((name, Some(object)))
+        },
+        |_, change| {
+            let expected = change.before.as_ref().map(|b| Object {
+                identity: b.identity.clone(),
+                bytes: Some(sha256(&b.bytes)),
+                mode: b.mode,
+            });
+            if !check_object(observe(&change.path), expected.as_ref())? {
+                return Err(super::error(
+                    &change.path,
+                    "unchanged destination changed during preparation",
+                ));
+            }
+            Ok((relative(root, &change.path)?, expected))
+        },
+        || {
+            let path = root.join("AGENTS.md");
+            let expected = observe(&path)?.ok_or("literal alias disappeared during preparation")?;
+            let link = fs::symlink_metadata(&path)
+                .map_err(|e| e.to_string())?
+                .is_symlink();
+            if !literal_alias(link, &expected, &sha256(b"CLAUDE.md")) {
+                return Err(super::error(
+                    &path,
+                    "literal alias changed during preparation",
+                ));
+            }
+            Ok(("AGENTS.md".to_owned(), Some(expected)))
+        },
+    )?;
+    let mut retained = absent;
+    retained.extend(destinations);
+    retained.extend(link);
+    let bindings = Bindings {
+        inputs,
+        unchanged: retained.into_iter().collect(),
+        external: Vec::new(),
     };
-    for (name, digest) in inputs {
-        let path = target(root, &name)?;
-        let object = registered_object(observe(&path)?, &digest)
-            .map_err(|message| super::error(&path, message))?;
-        bound.inputs.insert(name, object);
-    }
-    for change in unchanged {
-        let expected = change.before.as_ref().map(|b| Object {
-            identity: b.identity.clone(),
-            bytes: Some(sha256(&b.bytes)),
-            mode: b.mode,
-        });
-        if !check_object(observe(&change.path), expected.as_ref())? {
-            return Err(super::error(
-                &change.path,
-                "unchanged destination changed during preparation",
-            ));
-        }
-        bound
-            .unchanged
-            .insert(relative(root, &change.path)?, expected);
-    }
-    if alias {
-        let path = root.join("AGENTS.md");
-        let expected = observe(&path)?.ok_or("literal alias disappeared during preparation")?;
-        let link = fs::symlink_metadata(&path)
-            .map_err(|e| e.to_string())?
-            .is_symlink();
-        if !literal_alias(link, &expected, &sha256(b"CLAUDE.md")) {
-            return Err(super::error(
-                &path,
-                "literal alias changed during preparation",
-            ));
-        }
-        bound.unchanged.insert("AGENTS.md".into(), Some(expected));
-    }
-    Ok(bound)
+    Ok((write, bindings))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1065,37 +1263,38 @@ fn check_parents(root: &Path, plan: &Plan, path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fa4a1abe980915deb9e4252d684e530d2185fc6114393c8e9e9821250ac14901 Reopen retained paths for check_object and external_matches before and after installation.
+// verus-boundary d306f53a3d572badda41750d449e222680aa7ebaf1102f9b06874be79bfff89f Reopen the bound paths for recheck, check_object and external_matches at both installation boundaries.
 fn check_bindings(root: &Path, bindings: &Bindings) -> Result<(), String> {
-    for (name, expected) in &bindings.inputs {
-        let path = target(root, name)?;
-        if !check_object(observe(&path), Some(expected))? {
-            return Err(super::error(
-                &path,
-                "registered input changed after preparation",
-            ));
-        }
-    }
-    for (name, expected) in &bindings.unchanged {
-        let path = target(root, name)?;
-        if !check_object(observe(&path), expected.as_ref())? {
-            return Err(super::error(
-                &path,
-                "unchanged destination or literal alias changed",
-            ));
-        }
-    }
-    for external in &bindings.external {
-        let requested = PathBuf::from(std::ffi::OsString::from_vec(external.requested.clone()));
-        let (_, observed) = external_input(&requested)?;
-        if !external_matches(&observed, external) {
-            return Err(super::error(
-                &requested,
-                "external input changed after preparation",
-            ));
-        }
-    }
-    Ok(())
+    recheck(
+        &bindings.inputs,
+        &bindings.unchanged,
+        &bindings.external,
+        |retained, _, (name, expected)| {
+            let path = target(root, name)?;
+            if !check_object(observe(&path), expected.as_ref())? {
+                return Err(super::error(
+                    &path,
+                    if retained {
+                        "unchanged destination or literal alias changed"
+                    } else {
+                        "registered input changed after preparation"
+                    },
+                ));
+            }
+            Ok(())
+        },
+        |_, _, external| {
+            let requested = PathBuf::from(std::ffi::OsString::from_vec(external.requested.clone()));
+            let (_, observed) = external_input(&requested)?;
+            if !external_matches(&observed, external) {
+                return Err(super::error(
+                    &requested,
+                    "external input changed after preparation",
+                ));
+            }
+            Ok(())
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
