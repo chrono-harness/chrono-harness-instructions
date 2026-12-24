@@ -10,7 +10,7 @@ use std::{
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-enum Stage {
+pub(crate) enum Stage {
     Compile,
     Help,
     Create,
@@ -30,10 +30,99 @@ fn order() -> [Stage; 7] {
     [Compile, Help, Create, Sync, Read, Observe, Copy]
 }
 
+// Run the fixed release plan. A failure must be the result of a stage
+// whose predecessors all succeeded.
+#[cfg_attr(verus_keep_ghost, verus_spec(out =>
+    requires forall|s: Stage| step.requires((s,)),
+    ensures
+        (out.is_err() && step.ensures((Stage::Compile,), out)) ||
+        (step.ensures((Stage::Compile,), Ok(())) && (
+        (out.is_err() && step.ensures((Stage::Help,), out)) ||
+        (step.ensures((Stage::Help,), Ok(())) && (
+        (out.is_err() && step.ensures((Stage::Create,), out)) ||
+        (step.ensures((Stage::Create,), Ok(())) && (
+        (out.is_err() && step.ensures((Stage::Sync,), out)) ||
+        (step.ensures((Stage::Sync,), Ok(())) && (
+        (out.is_err() && step.ensures((Stage::Read,), out)) ||
+        (step.ensures((Stage::Read,), Ok(())) && (
+        (out.is_err() && step.ensures((Stage::Observe,), out)) ||
+        (step.ensures((Stage::Observe,), Ok(())) &&
+         step.ensures((Stage::Copy,), out)))))))))))),
+))]
+pub(crate) fn execute<F: Fn(Stage) -> Result<(), u8>>(step: F) -> Result<(), u8> {
+    let [compile, help, create, sync, read, observe, copy] = order();
+    step(compile)?;
+    step(help)?;
+    step(create)?;
+    step(sync)?;
+    step(read)?;
+    step(observe)?;
+    step(copy)
+}
+
+// Command substitution strips all trailing LF bytes, and nothing else.
+#[cfg(verus_keep_ghost)]
+verus! {
+spec fn suffix(bytes: &[u8], n: usize) -> bool {
+    n <= bytes.len() && forall|j:int| n <= j < bytes.len() ==> bytes@[j] == 10u8
+}
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(n => ensures
+    n <= bytes.len(),
+    n > 0 ==> bytes@[n - 1] != 10u8,
+    forall|j:int| n <= j < bytes.len() ==> bytes@[j] == 10u8,
+))]
+pub(crate) fn link_len(bytes: &[u8]) -> usize {
+    let mut n = bytes.len();
+    while n > 0 && bytes[n - 1] == 10u8 {
+        #[cfg(verus_keep_ghost_body)]
+        invariant([suffix(bytes, n)]);
+        #[cfg(verus_keep_ghost_body)]
+        decreases((n,));
+        n -= 1;
+    }
+    n
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+    match code {
+        Some(c) => if c == 0 { out == Ok(stdout) } else { out == Err(c as u8) },
+        None => match signal {
+            Some(s) => out == Err((128 + s) as u8),
+            None => out == Err(128u8),
+        },
+    },
+))]
+pub(crate) fn child_result(
+    code: Option<i32>,
+    signal: Option<i32>,
+    stdout: Vec<u8>,
+) -> Result<Vec<u8>, u8> {
+    match code {
+        Some(0) => Ok(stdout),
+        Some(c) => Err(c as u8),
+        None => match signal {
+            Some(s) => Err((128i64 + s as i64) as u8),
+            None => Err(128),
+        },
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(code => ensures
+    match result { Ok(()) => code == 0, Err(e) => code == e },
+))]
+pub(crate) fn exit_code(result: Result<(), u8>) -> u8 {
+    match result {
+        Ok(()) => 0,
+        Err(e) => e,
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(status => ensures
     status == if missing { 127u8 } else { 126u8 },
 ))]
-fn spawn_error(missing: bool) -> u8 {
+pub(crate) fn spawn_error(missing: bool) -> u8 {
     if missing { 127 } else { 126 }
 }
 
@@ -46,7 +135,7 @@ fn append(base: &OsStr, suffix: &str) -> OsString {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9f74c94bdeef0a2b601eac13ec73e2e161354b13e78c653fad0701ba30d8c804 Execute the verified stage order through Command and filesystem operations.
+// verus-boundary cb2bcad0ada40a9ea630e3bd7bca9d45ed81995abf04c027aa39b187d4e0bfce Adapt each execute callback to commands and filesystem writes, truncating readlink output at link_len.
 pub fn build(
     entry: &OsStr,
     platform: &OsStr,
@@ -66,7 +155,7 @@ pub fn build(
     let mut host = OsString::new();
     let mut guide = OsString::new();
     let mut link = OsString::new();
-    for stage in order() {
+    let perform = std::cell::RefCell::new(|stage| -> Result<(), u8> {
         match stage {
             Stage::Compile => {
                 invoke(
@@ -126,9 +215,7 @@ pub fn build(
             }
             Stage::Read => {
                 let mut bytes = invoke(Command::new("readlink").arg(&guide), true)?;
-                while bytes.last() == Some(&b'\n') {
-                    bytes.pop();
-                }
+                bytes.truncate(link_len(&bytes));
                 link = OsString::from_vec(bytes);
             }
             Stage::Observe => {
@@ -156,13 +243,14 @@ pub fn build(
                 invoke(Command::new("cp").arg(&binary).arg(artifact), false)?;
             }
         }
-    }
-    Ok(())
+        Ok(())
+    });
+    execute(|stage| perform.borrow_mut()(stage))
 }
 
 #[cfg(not(verus_keep_ghost))]
 #[allow(dead_code)]
-// verus-boundary dd50d0f411b1dc244be277c48866da0822a9038e548aeea4be9ca565e2bf1388 Read environment and process observations, applying spawn_error on launch failures.
+// verus-boundary 902254b053c963ae5258f89c7cb4199d9b00083167fcaa5c0b646ce7f17c5b78 Supply environment, stdio and OS status to spawn_error, child_result and exit_code.
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().collect();
     let result = build(
@@ -185,16 +273,8 @@ fn main() -> ExitCode {
                     eprintln!("{}: {e}", command.get_program().to_string_lossy());
                     spawn_error(e.kind() == std::io::ErrorKind::NotFound)
                 })?;
-            if output.status.success() {
-                Ok(output.stdout)
-            } else {
-                Err(output
-                    .status
-                    .code()
-                    .unwrap_or_else(|| 128 + output.status.signal().unwrap_or(0))
-                    as u8)
-            }
+            child_result(output.status.code(), output.status.signal(), output.stdout)
         },
     );
-    ExitCode::from(result.err().unwrap_or(0))
+    ExitCode::from(exit_code(result))
 }

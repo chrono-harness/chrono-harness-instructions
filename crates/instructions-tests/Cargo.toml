@@ -8,7 +8,17 @@ autotests = false
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(verus_keep_ghost)", "cfg(verus_keep_ghost_body)"] }
 
-# Compile the actual example entry points for process-level integration tests.
+# Compile the actual production entry points for process-level integration tests.
+[[bin]]
+name = "build_release"
+path = "../../.chrono-harness/build_release.rs"
+test = false
+
+[[bin]]
+name = "release_tool"
+path = "tests/fixtures/release_tool.rs"
+test = false
+
 [[bin]]
 name = "required_consumers"
 path = "../instructions/examples/required_consumers.rs"
