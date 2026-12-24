@@ -17,6 +17,10 @@ use vstd::vpanic as panic;
 #[path = "../examples/release_observation.rs"]
 mod release_observation;
 
+#[cfg(verus_keep_ghost)]
+#[path = "fixtures/release_tool.rs"]
+mod release_tool;
+
 #[cfg(not(verus_keep_ghost))]
 #[path = "../../../.chrono-harness/build_release.rs"]
 mod release_build;
@@ -119,6 +123,36 @@ fn release_observes_the_same_binary_and_stops_at_each_failed_command() {
 }
 
 verus! {
+#[cfg(verus_keep_ghost)]
+fn release_forwards_the_first_failed_observation(bytes: Vec<u8>) {
+    use policy::release_build::{Stage, child_result, execute, exit_code, link_len, spawn_error};
+    let fail = execute(|stage: Stage| -> (r: Result<(), u8>)
+        ensures match stage {
+            Stage::Read => r == Err(37u8),
+            Stage::Observe => r == Err(38u8),
+            _ => r == Ok(()),
+        },
+    {
+        match stage {
+            Stage::Read => Err(37u8),
+            Stage::Observe => Err(38u8),
+            _ => Ok(()),
+        }
+    });
+    assert(fail == Err::<(), u8>(37u8));
+    let status = exit_code(fail);
+    assert(status == 37);
+    let missing = spawn_error(true);
+    let denied = spawn_error(false);
+    assert(missing == 127 && denied == 126);
+    let signal = child_result(None, Some(15), Vec::new());
+    assert(signal == Err::<Vec<u8>, u8>(143u8));
+    let ok = child_result(Some(0), None, bytes);
+    assert(ok == Ok::<Vec<u8>, u8>(bytes));
+    let n = link_len(&[255u8, 10, 13, 10, 10]);
+    assert(n == 3);
+}
+
 #[cfg(verus_keep_ghost)]
 fn only_complete_distinct_options_reach_the_selected_host() {
     use policy::host_paths::{CommandRoute, Options, Generation, generation, InitOption::*};
@@ -701,3 +735,130 @@ mod generation;
 
 #[cfg(verus_keep_ghost)]
 mod atomic;
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn release_process_preserves_failures_and_observes_exact_link_bytes() {
+    use std::{
+        fs,
+        io::Write,
+        os::unix::fs::symlink,
+        process::{Command, Stdio},
+    };
+    for (case, code, stderr) in [
+        ("code", 37, "compile failed\n"),
+        ("signal", 143, "terminated\n"),
+        ("missing", 127, "cargo: "),
+        ("denied", 126, "cargo: "),
+        (
+            "target",
+            1,
+            "compile\nentry: line 7: CARGO_TARGET_DIR: unbound variable\n",
+        ),
+        (
+            "temp",
+            1,
+            "compile\nhelp\nentry: line 9: RUNNER_TEMP: unbound variable\n",
+        ),
+        (
+            "rules",
+            1,
+            "compile\nhelp\nmkdir\nentry: line 11: tmp/guide/.chrono-harness/rules.json: ",
+        ),
+        (
+            "local",
+            1,
+            "compile\nhelp\nmkdir\nentry: line 12: tmp/guide/CLAUDE.md: ",
+        ),
+        (
+            "ok",
+            0,
+            "compile\nhelp\nmkdir\nsync\nreadlink\nobserve\ncopy\n",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let tool = env!("CARGO_BIN_EXE_release_tool");
+        fs::create_dir_all(root.join("target dir/release")).unwrap();
+        for name in [
+            "target dir/release/chrono-instructions",
+            "mkdir",
+            "readlink",
+            "cp",
+        ] {
+            symlink(tool, root.join(name)).unwrap();
+        }
+        match case {
+            "missing" => (),
+            "denied" => fs::write(root.join("cargo"), b"").unwrap(),
+            _ => symlink(tool, root.join("cargo")).unwrap(),
+        }
+        if case == "rules" {
+            fs::create_dir_all(root.join("tmp/guide/.chrono-harness/rules.json")).unwrap();
+        }
+        if case == "local" {
+            fs::create_dir_all(root.join("tmp/guide/CLAUDE.md")).unwrap();
+        }
+        let mut build = Command::new(env!("CARGO_BIN_EXE_build_release"));
+        build
+            .env_clear()
+            .current_dir(root)
+            .env("PATH", root)
+            .env("REPLY", case)
+            .args(["entry", "macos-aarch64", "dist dir"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if case != "target" {
+            build.env("CARGO_TARGET_DIR", "target dir");
+        }
+        if case != "temp" {
+            build.env("RUNNER_TEMP", "tmp");
+        }
+        let mut child = build.spawn().unwrap();
+        let started = !matches!(case, "missing" | "denied");
+        if started {
+            child.stdin.take().unwrap().write_all(b"input").unwrap();
+        }
+        let output = child.wait_with_output().unwrap();
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{case}: {error}");
+        assert_eq!(
+            output.stdout,
+            if started { &b"compiled\n"[..] } else { &[] },
+            "{case}"
+        );
+        if matches!(case, "missing" | "denied" | "rules" | "local") {
+            let detail = error
+                .strip_prefix(stderr)
+                .unwrap_or_else(|| panic!("{case}: {error}"));
+            assert_eq!(detail.lines().count(), 1, "{case}: {error}");
+            assert!(!detail.trim().is_empty());
+        } else {
+            assert_eq!(error, stderr, "{case}");
+        }
+        if case == "rules" {
+            assert!(!root.join("tmp/guide/CLAUDE.md").exists());
+        }
+        if case == "local" {
+            assert_eq!(
+                fs::read(root.join("tmp/guide/.chrono-harness/rules.json")).unwrap(),
+                b"{\"mode\":\"off\"}\n"
+            );
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn release_removes_only_the_full_trailing_lf_suffix() {
+    for (bytes, prefix) in [
+        (&b""[..], &b""[..]),
+        (b"\n\n", b""),
+        (b"x\n\n", b"x"),
+        (b"\xff\n\r\n\n", b"\xff\n\r"),
+        (b"name ", b"name "),
+    ] {
+        assert_eq!(&bytes[..release_build::link_len(bytes)], prefix);
+    }
+}

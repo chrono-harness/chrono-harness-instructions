@@ -1287,6 +1287,27 @@
       }
     },
     {
+      "path": "crates/instructions-tests/tests/fixtures/release_tool.rs",
+      "owner": "instructions-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:instructions-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/instructions-tests/tests/rule_selection.rs",
+            "operation": "verify.instructions-rule-selection-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/instructions-tests/tests/generation.rs",
       "owner": "instructions-tests",
       "surface": "test",
