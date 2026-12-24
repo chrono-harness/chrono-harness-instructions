@@ -46,15 +46,123 @@ pub fn matches_binding(principal: &[u8], machine: &[u8], registered_principal: &
 {
     verified_bytes::equal(principal, registered_principal) && verified_bytes::equal(machine, registered_machine)
 }
+
+/// Delay the second observation until the first input has been admitted.
+pub(crate) fn ordered<A,B,E,F: FnOnce() -> Result<B,E>>(
+    first: Result<A,E>, next: F,
+) -> (out: Result<(A,B),E>)
+    requires first.is_ok() ==> next.requires(()),
+    ensures match first {
+        Err(e) => out == Err::<(A,B),E>(e),
+        Ok(a) => match out {
+            Err(e) => next.ensures((), Err::<B,E>(e)),
+            Ok((x,y)) => x == a && next.ensures((), Ok::<B,E>(y)),
+        }
+    },
+{
+    let a = first?;
+    let b = next()?;
+    Ok((a,b))
 }
 
-#[cfg(not(verus_keep_ghost))]
+pub(crate) fn signing_key_allowed(ed25519: bool, encrypted: bool) -> (ok: bool)
+    ensures ok == (ed25519 && !encrypted),
+{ ed25519 && !encrypted }
+
+pub(crate) fn admit_binding<K>(key: K, supported: bool, fresh: bool, unique: bool, matched: bool)
+    -> (out: Result<Option<K>, &'static str>)
+    ensures out == if !supported || !fresh || !unique { Err("ambiguous or unsupported trust binding") }
+        else if matched { Ok(Some(key)) } else { Ok(None) },
+{
+    if !binding_allowed(supported, fresh, unique) {
+        return Err("ambiguous or unsupported trust binding");
+    }
+    if matched { Ok(Some(key)) } else { Ok(None) }
+}
+
+// Each successful row passes its two updated uniqueness sets to the next
+// observation. A nonmatch preserves the selected key, never ending the scan.
+#[verifier::prophetic]
+pub(crate) open spec fn binding_step<S,K,E,F: Fn(S,usize) -> Result<(S,Option<K>),E>>(
+    visit: &F, i: usize, before: (S,Option<K>), after: (S,Option<K>),
+) -> bool {
+    (visit.ensures((before.0,i), Ok((after.0,None))) && after.1 == before.1)
+    || (after.1.is_some() && visit.ensures((before.0,i), Ok(after)))
+}
+
+#[verifier::prophetic]
+pub(crate) open spec fn binding_prefix<S,K,E,F: Fn(S,usize) -> Result<(S,Option<K>),E>>(
+    initial: S, visit: &F, trace: Seq<(S,Option<K>)>,
+) -> bool {
+    trace.len() > 0 && trace[0] == (initial,None) &&
+        forall|i:int| 0 <= i < trace.len()-1 ==>
+            #[trigger] binding_step(visit, i as usize, trace[i], trace[i+1])
+}
+
+/// Reject a missing identity only after every binding has passed.
+pub(crate) fn select_binding<S,K,E,F: Fn(S,usize) -> Result<(S,Option<K>),E>, M: FnOnce() -> E>(
+    count: usize, initial: S, visit: F, missing: M,
+) -> (out: Result<K,E>)
+    requires missing.requires(()), forall|state:S, i:usize| i < count ==> visit.requires((state,i)),
+    ensures exists|trace: Seq<(S,Option<K>)>| #[trigger] binding_prefix(initial,&visit,trace) &&
+        match out {
+            Ok(key) => trace.len() == count+1 && trace.last().1 == Some(key),
+            Err(e) => if trace.len() == count+1 {
+                trace.last().1.is_none() && missing.ensures((),e)
+            } else { trace.len() <= count &&
+                visit.ensures((trace.last().0,(trace.len()-1) as usize), Err(e)) },
+        },
+{
+    let mut state = initial;
+    let mut selected = None;
+    let ghost mut trace = seq![(initial,None::<K>)];
+    let mut i = 0usize;
+    while i < count
+        invariant i <= count, trace.len() == i+1, trace.last() == (state,selected),
+            binding_prefix(initial,&visit,trace),
+            forall|s:S, j:usize| j < count ==> visit.requires((s,j)),
+        decreases count-i,
+    {
+        let observed = visit(state,i);
+        assert(visit.ensures((state,i), observed));
+        let (next, hit) = match observed {
+            Err(e) => {
+                assert(binding_prefix(initial,&visit,trace));
+                return Err(e);
+            },
+            Ok(row) => row,
+        };
+        if hit.is_some() { selected = hit; }
+        proof {
+            let prev = trace;
+            trace = prev.push((next,selected));
+            assert(binding_step(&visit,i,prev.last(),trace.last()));
+            assert forall|j:int| 0 <= j < trace.len()-1 implies
+                #[trigger] binding_step(&visit,j as usize,trace[j],trace[j+1]) by {
+                if j < i { assert(binding_step(&visit,j as usize,prev[j],prev[j+1])); }
+            }
+        }
+        state = next;
+        i += 1;
+    }
+    assert(binding_prefix(initial,&visit,trace));
+    match selected {
+        Some(key) => Ok(key),
+        None => Err(missing()),
+    }
+}
+}
+
+#[cfg(all(not(verus_keep_ghost), not(feature = "test-support")))]
 pub(crate) use host::sign_from_file;
+#[cfg(all(not(verus_keep_ghost), feature = "test-support"))]
+pub use host::sign_from_file;
 #[cfg(not(verus_keep_ghost))]
 pub use host::{sign, verify};
 
 #[cfg(not(verus_keep_ghost))]
 mod host {
+    use super::ordered;
     use crate::github_event::{self, AgentEvent};
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::Deserialize;
@@ -123,22 +231,25 @@ mod host {
 
     // v5 extends the existing three-line frame. Validate the underlying event and Markdown
     // placement with the same reader as v4. Only the fixed delimiters change.
-    // verus-boundary 3e6ee6836ef5f051a04adb54a666f57fc38453ac3d9f6bb1c9448e27244585b2 Decode the request and source, read the private key and invoke the SSH signature library.
+    // verus-boundary b8a947cd5e1d6fc147a8d0d0a4058e1a7de92572a2c48f285efd90956e295c66 Decode the request and source, read the private key and invoke the SSH signature library.
     pub fn sign(input: &str, source: &str, key_file: &Path) -> Result<String> {
-        let request: Request = serde_json::from_str(input)?;
-        let object: Object = serde_json::from_str(source)?;
-        let principal = name(&request.principal)?;
+        let (request, object): (Request, Object) =
+            ordered(serde_json::from_str(input), || serde_json::from_str(source))?;
         let machine = &request.machine;
-        github_event::public_name(machine)?;
-        let v4 = github_event::format_frame(&request.event, None)?;
-        let prefix = if request.body.is_empty() {
-            String::new()
-        } else {
-            format!("{}\n\n", request.body.replace("\r\n", "\n"))
-        };
-        if prefix.contains('\r') {
-            return Err("bare carriage return".into());
-        }
+        let (principal, ()) = ordered(name(&request.principal), || {
+            github_event::public_name(machine).map_err(Into::into)
+        })?;
+        let (v4, prefix) = ordered(github_event::format_frame(&request.event, None), || {
+            let prefix = if request.body.is_empty() {
+                String::new()
+            } else {
+                format!("{}\n\n", request.body.replace("\r\n", "\n"))
+            };
+            if github_event::body_end(prefix.as_bytes()).is_none() {
+                return Err("bare carriage return".into());
+            }
+            Ok(prefix)
+        })?;
         github_event::parse(&format!("{prefix}{v4}"))?;
         let mut lines = v4.lines();
         let opening = lines.next().unwrap().replacen(":v4 ", ":v5 ", 1);
@@ -147,42 +258,47 @@ mod host {
         let unsigned = format!(
             "{prefix}{opening}\n{summary} · **principal** `{principal}` · **machine** `{machine}`\n{closing}"
         );
-        let message = object.message(&unsigned)?;
-        let key = PrivateKey::read_openssh_file(key_file)?;
-        if key.algorithm() != Algorithm::Ed25519 || key.is_encrypted() {
+        let (message, key) = ordered(object.message(&unsigned), || {
+            PrivateKey::read_openssh_file(key_file).map_err(Into::into)
+        })?;
+        if !super::signing_key_allowed(key.algorithm() == Algorithm::Ed25519, key.is_encrypted()) {
             return Err("expected a dedicated unencrypted OpenSSH Ed25519 signing key".into());
         }
-        let signature = key.sign(NAMESPACE, HashAlg::Sha512, message.as_bytes())?;
-        let mut bytes = Vec::new();
-        signature.encode(&mut bytes)?;
-        Ok(format!("{unsigned} sig={} -->", STANDARD.encode(bytes)))
+        let signed = key.sign(NAMESPACE, HashAlg::Sha512, message.as_bytes());
+        github_event::render_event(signed.map_err(Into::into), |signature| {
+            let mut bytes = Vec::new();
+            signature.encode(&mut bytes)?;
+            Ok(format!("{unsigned} sig={} -->", STANDARD.encode(bytes)))
+        })
     }
 
-    // verus-boundary aa194f2e72f4949b1023c75dd5c87d79de8f2cab9a5db85ef73f7ecdb5ed08fe Decode trusted public keys and observe HashSet insertions for binding_allowed and matches_binding.
+    // verus-boundary 1a9b4ea4c731c137cdc07d67c8824c50344dec925feef336815c4e9e0517b10d Decode trusted public keys and observe HashSet insertions for binding_allowed and matches_binding.
     fn trusted_key(policy: &str, principal: &str, machine: &str) -> Result<PublicKey> {
         let bindings: Vec<Binding> = serde_json::from_str(policy)?;
-        let mut names = HashSet::new();
-        let mut keys = HashSet::new();
-        let mut selected = None;
-        for binding in &bindings {
-            let key = PublicKey::from_openssh(&binding.public_key)?;
-            let supported = key.algorithm() == Algorithm::Ed25519;
-            let fresh = supported && keys.insert(key.key_data().clone());
-            let unique =
-                fresh && names.insert((name(&binding.principal)?, name(&binding.machine)?));
-            if !super::binding_allowed(supported, fresh, unique) {
-                return Err("ambiguous or unsupported trust binding".into());
-            }
-            if super::matches_binding(
-                principal.as_bytes(),
-                machine.as_bytes(),
-                binding.principal.as_bytes(),
-                binding.machine.as_bytes(),
-            ) {
-                selected = Some(key);
-            }
-        }
-        selected.ok_or_else(|| "unregistered principal and machine".into())
+        let empty = (HashSet::new(), HashSet::new());
+        super::select_binding(
+            bindings.len(),
+            empty,
+            |(mut keys, mut names), i| -> Result<_> {
+                let binding = &bindings[i];
+                let key = PublicKey::from_openssh(&binding.public_key)?;
+                let supported = key.algorithm() == Algorithm::Ed25519;
+                let fresh = supported && keys.insert(key.key_data().clone());
+                let unique = fresh
+                    && names.insert(ordered(name(&binding.principal), || {
+                        name(&binding.machine)
+                    })?);
+                let matched = super::matches_binding(
+                    principal.as_bytes(),
+                    machine.as_bytes(),
+                    binding.principal.as_bytes(),
+                    binding.machine.as_bytes(),
+                );
+                let hit = super::admit_binding(key, supported, fresh, unique, matched)?;
+                Ok(((keys, names), hit))
+            },
+            || "unregistered principal and machine".into(),
+        )
     }
 
     #[derive(Deserialize)]
@@ -193,7 +309,7 @@ mod host {
         author_association: Option<String>,
     }
 
-    // verus-boundary 9347fd6bc9113a80d81fbff4bf4f8e9465cf0acc880c4abd88a1a5d93662e0ce Decode the API object and SSH bytes and invoke library verification after envelope admission.
+    // verus-boundary 23ff159c835509206f5ebc60725b2f8435b91f740f1604177b3376cd39cbd540 Decode the API object and SSH bytes and invoke library verification after envelope admission.
     pub fn verify(observation: &str, policy: &str) -> Result<String> {
         let observed: Observation = serde_json::from_str(observation)?;
         let normalized = observed.body.replace("\r\n", "\n");
@@ -217,8 +333,7 @@ mod host {
         let (summary, principal) = summary
             .rsplit_once(" · **principal** `")
             .ok_or("missing principal")?;
-        name(principal)?;
-        name(machine)?;
+        ordered(name(principal), || name(machine))?;
         let (prefix, opening) = before_summary
             .rsplit_once('\n')
             .map_or(("", before_summary), |(_, line)| {
@@ -230,31 +345,39 @@ mod host {
         let v4 = format!(
             "{prefix}<!-- chrono-agent:v4 {fields}\n{summary}\n<!-- /chrono-agent:v4 event={closing_id} -->"
         );
-        let event = github_event::parse(&v4)?.fields;
-        let key = trusted_key(policy, principal, machine)?;
-        let bytes = STANDARD.decode(encoded)?;
+        let (event, (key, bytes)) = ordered(github_event::parse(&v4).map_err(Into::into), || {
+            ordered(trusted_key(policy, principal, machine), || {
+                STANDARD.decode(encoded).map_err(Into::into)
+            })
+        })?;
+        let event = event.fields;
         let mut decoder = Decoder::from_bytes(&bytes)?;
         let signature = SshSig::decode(&mut decoder)?;
-        if !super::envelope(
+        let valid = super::envelope(
             decoder.is_finished(),
             signature.version(),
             signature.reserved().len(),
             signature.hash_alg() == HashAlg::Sha512,
-        ) {
-            return Err("invalid v5 SSHSIG envelope".into());
-        }
-        let message = observed.object.message(unsigned)?;
-        key.verify(NAMESPACE, message.as_bytes(), &signature)?;
-        Ok(serde_json::to_string(&json!({
-            "authentication": "verified", "principal": principal, "machine": machine,
-            "message_sha256": crate::transaction::sha256(message.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
-            "event": event, "github": {"node_id": observed.object.node_id, "html_url": observed.object.html_url,
-            "author_id": observed.object.user.id, "author_association": observed.author_association}
-        }))?)
+        );
+        let admitted = valid
+            .then_some(signature)
+            .ok_or_else(|| "invalid v5 SSHSIG envelope".into());
+        let (signature, message) = ordered(admitted, || observed.object.message(unsigned))?;
+        let verified = key.verify(NAMESPACE, message.as_bytes(), &signature);
+        github_event::render_event(verified.map_err(Into::into), |()| {
+            Ok(serde_json::to_string(&json!({
+                "authentication": "verified", "principal": principal, "machine": machine,
+                "message_sha256": crate::transaction::sha256(message.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+                "event": event, "github": {"node_id": observed.object.node_id, "html_url": observed.object.html_url,
+                "author_id": observed.object.user.id, "author_association": observed.author_association}
+            }))?)
+        })
     }
 
-    // verus-boundary 5acd27f83b6db532ac31b3532ad890eb6caf3af24bffc46279bfa7786115683c Read the original GitHub object from the provided path.
-    pub(crate) fn sign_from_file(input: &str, source: &Path, key_file: &Path) -> Result<String> {
-        sign(input, &fs::read_to_string(source)?, key_file)
+    // verus-boundary bca2be7c5c726edabe0db4455fa35261728da2135b4dc97da2d40a7fe31a9774 Read the original GitHub object from the provided path.
+    pub fn sign_from_file(input: &str, source: &Path, key_file: &Path) -> Result<String> {
+        github_event::render_event(fs::read_to_string(source).map_err(Into::into), |text| {
+            sign(input, &text, key_file)
+        })
     }
 }
