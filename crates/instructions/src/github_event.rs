@@ -242,6 +242,63 @@ pub(crate) fn legacy_marker(start: usize, row: &[u8]) -> (marker: Option<Marker>
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Block { Html, Paragraph, Other, End }
+
+/// Classify a start at the depth before entering it. Nested blocks and ends
+/// cannot replace the visible paragraph or contribute a marker.
+pub(crate) fn observe<'a>(
+    depth: &mut usize, paragraph: &mut Option<(usize, &'a [u8])>,
+    block: Block, start: usize, text: &'a [u8],
+) -> (action: Option<Block>)
+    ensures
+        match block {
+            Block::End => if *old(depth) == 0 { action.is_none() && *final(depth) == 0 }
+                else { action == Some(Block::Other) && *final(depth) == *old(depth) - 1 },
+            _ => if *old(depth) == usize::MAX { action.is_none() && *final(depth) == usize::MAX }
+                else { action == Some(if *old(depth) == 0 { block } else { Block::Other })
+                    && *final(depth) == *old(depth) + 1 },
+        },
+        *final(paragraph) == if *old(depth) == 0 && block is Paragraph {
+            Some((start, text))
+        } else { *old(paragraph) },
+{
+    if let Block::End = block {
+        if *depth == 0 { return None; }
+        *depth -= 1;
+        return Some(Block::Other);
+    }
+    if *depth == usize::MAX { return None; }
+    let top = is_top_level(*depth);
+    *depth += 1;
+    if !top { return Some(Block::Other); }
+    if let Block::Paragraph = block {
+        *paragraph = Some((start, text));
+    }
+    Some(block)
+}
+
+pub(crate) fn record(markers: &mut Vec<Marker>, candidate: Option<Marker>)
+    ensures final(markers)@ == match candidate {
+        Some(marker) => old(markers)@.push(marker),
+        None => old(markers)@,
+    },
+{
+    if let Some(marker) = candidate { markers.push(marker); }
+}
+
+/// Frame errors take precedence over a missing separator.
+pub(crate) fn finish_frame<T>(event: Result<T, String>, prefix: &[u8]) -> (out: Result<T, String>)
+    ensures if event.is_err() || prefix.len() == 0 || (prefix.len() >= 2
+        && prefix@[prefix.len()-2] == 10 && prefix@[prefix.len()-1] == 10) {
+        out == event
+    } else { out matches Err(e) && e@ == "unknown: missing blank separator"@ },
+{
+    if event.is_ok() && !separated(prefix) {
+        Err("unknown: missing blank separator".to_string())
+    } else { event }
+}
+
 /// Accept at most one terminator after CRLF normalization.
 pub fn body_end(body: &[u8]) -> (end: Option<usize>)
     ensures end == if exists|i: int| 0 <= i < body.len() && body@[i] == 13 {
@@ -741,7 +798,7 @@ impl ReportedEvent {
 use crate::event_identity::{CapturedFields, Version, read_fields};
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 773e67099ab3bf44fff0d36e86286124d124bb4ea987d7d3191b17d202ed9df9 Consume pulldown-cmark offsets through select_frame, framed_layout and separated.
+// verus-boundary 4ca08df4ae68593fc6743849fa3a091186c0f6c13f085a17d129f00b5f65159c Feed Markdown offsets and rows to observe, record, select_frame, framed_layout and finish_frame.
 pub fn parse(body: &str) -> Result<ReportedEvent, String> {
     let normalized = body.replace("\r\n", "\n");
     let end = body_end(normalized.as_bytes()).ok_or("unknown: bare carriage return")?;
@@ -755,26 +812,33 @@ pub fn parse(body: &str) -> Result<ReportedEvent, String> {
     let mut markers = Vec::new();
     let mut last_paragraph = None;
     for (token, range) in Parser::new_ext(body, opts).into_offset_iter() {
-        match token {
-            Event::Start(tag) => {
-                if is_top_level(depth) {
-                    let text = body[range.clone()].trim_end_matches('\n');
-                    match tag {
-                        Tag::HtmlBlock => markers.extend(html_marker(range.start, text.as_bytes())),
-                        Tag::Paragraph => {
-                            last_paragraph = Some((range.start, text.as_bytes()));
-                            markers.extend(
-                                text.lines()
-                                    .filter_map(|row| legacy_marker(range.start, row.as_bytes())),
-                            );
-                        }
-                        _ => (),
-                    }
+        let block = match token {
+            Event::Start(Tag::HtmlBlock) => Block::Html,
+            Event::Start(Tag::Paragraph) => Block::Paragraph,
+            Event::Start(_) => Block::Other,
+            Event::End(_) => Block::End,
+            _ => continue,
+        };
+        let start = range.start;
+        let text = match block {
+            Block::Html | Block::Paragraph => body[range].trim_end_matches('\n'),
+            _ => "",
+        };
+        match observe(
+            &mut depth,
+            &mut last_paragraph,
+            block,
+            start,
+            text.as_bytes(),
+        ) {
+            Some(Block::Html) => record(&mut markers, html_marker(start, text.as_bytes())),
+            Some(Block::Paragraph) => {
+                for row in text.lines() {
+                    record(&mut markers, legacy_marker(start, row.as_bytes()));
                 }
-                depth += 1;
             }
-            Event::End(_) => depth -= 1,
-            _ => (),
+            Some(_) => (),
+            None => return Err("unknown: expected one final top-level event".into()),
         }
     }
     let (offset, event) = match select_frame(&markers) {
@@ -789,7 +853,7 @@ pub fn parse(body: &str) -> Result<ReportedEvent, String> {
                     machine: "unknown",
                     closing: None,
                 });
-            (start, ReportedEvent::from_capture(Version::V2, capture)?)
+            (start, ReportedEvent::from_capture(Version::V2, capture))
         }
         Frame::Framed(start, end) => {
             let frame = &body[start..];
@@ -807,14 +871,11 @@ pub fn parse(body: &str) -> Result<ReportedEvent, String> {
                     return Err("unknown: expected a top-level visible event summary".into());
                 }
             }
-            (start, ReportedEvent::framed(frame)?)
+            (start, ReportedEvent::framed(frame))
         }
         _ => return Err("unknown: expected one final top-level event".into()),
     };
-    if !separated(&body.as_bytes()[..offset]) {
-        return Err("unknown: missing blank separator".into());
-    }
-    Ok(event)
+    finish_frame(event, &body.as_bytes()[..offset])
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -854,22 +915,96 @@ pub(crate) fn format_frame(event: &AgentEvent, machine: Option<&str>) -> Result<
     Ok(frame)
 }
 
+verus! {
+
+/// Do not render a partial event. Preserve either the decoder's first error
+/// or the exact result of rendering its value.
+pub(crate) fn render_event<T, E, F: FnOnce(T) -> Result<String,E>>(
+    decoded: Result<T,E>, render: F,
+) -> (out: Result<String,E>)
+    requires forall|v:T| decoded == Ok::<T,E>(v) ==> render.requires((v,)),
+    ensures match decoded {
+        Err(e) => out == Err::<String,E>(e),
+        Ok(v) => render.ensures((v,), out),
+    },
+{
+    match decoded {
+        Err(e) => Err(e),
+        Ok(value) => render(value),
+    }
+}
+
+/// The CLI admits four ordinary operations. Only conversions read stdin.
+pub(crate) fn ordinary<M: FnOnce() -> Result<String,String>, I: FnOnce() -> Result<String,String>,
+    R: FnOnce(String) -> Result<String,String>, F: FnOnce(String) -> Result<String,String>>(
+    op: &str, pattern: &str, machine: M, input: I, read: R, write: F,
+) -> (out: Result<String,String>)
+    requires
+        op@ == "machine"@ ==> machine.requires(()),
+        op@ != "machine"@ && op@ != "event-regex"@ ==> input.requires(()),
+        forall|s:String| op@ == "event-read"@ ==> read.requires((s,)),
+        forall|s:String| op@ != "machine"@ && op@ != "event-regex"@
+            && op@ != "event-read"@ ==> write.requires((s,)),
+    ensures if op@ == "machine"@ { machine.ensures((), out) }
+        else if op@ == "event-regex"@ { out matches Ok(p) && p@ == pattern@ }
+        else { exists|result: Result<String,String>| #[trigger] input.ensures((), result)
+            && match result {
+                Err(e) => out == Err::<String,String>(e),
+                Ok(text) => if op@ == "event-read"@ { read.ensures((text,), out) }
+                    else { write.ensures((text,), out) },
+            }
+        },
+{
+    proof { reveal_strlit("machine"); reveal_strlit("event-regex"); reveal_strlit("event-read"); }
+    if op == "machine" { return machine(); }
+    if op == "event-regex" { return Ok(pattern.to_string()); }
+    let result = input();
+    assert(input.ensures((), result));
+    match result {
+        Err(e) => Err(e),
+        Ok(text) => if op == "event-read" { read(text) } else { write(text) },
+    }
+}
+
+}
+
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8a69c426af71eea0947623913a513f5ae8e9960539e814c50bfdd5cc391f5214 Read event stdin and encode the route selected by the CLI.
+mod ordinary_io {
+    use super::*;
+
+    // verus-boundary 3bb2afedff0b60b19a4efcf49dc417e4f2a6d2449e38f56f5c6256c842f2ba4f Supply UTF-8 input, Markdown and JSON codecs to ordinary and render_event.
+    pub fn run(
+        op: &str,
+        mut input: impl Read,
+        machine: impl FnOnce() -> Result<String, String>,
+        encode: impl FnOnce(&ReportedEvent) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let line = |text: String| format!("{text}\n");
+        ordinary(
+            op,
+            PATTERN,
+            || machine().map(line),
+            || {
+                let mut text = String::new();
+                input.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                Ok(text)
+            },
+            |text| render_event(parse(&text), |event| encode(&event)).map(line),
+            |text| {
+                let decoded = serde_json::from_str(&text).map_err(|e| e.to_string());
+                render_event(decoded, |event| format(&event)).map(line)
+            },
+        )
+    }
+}
+
+#[cfg(all(not(verus_keep_ghost), feature = "test-support"))]
+pub use ordinary_io::run as command_with;
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary bf1240169b83b12c63ef4ad46c328a033b387d5268e5d550db633d5ccdcdab21 Bind the local machine and JSON encoder to the ordinary command.
 pub(crate) fn command(op: &str, input: impl Read) -> Result<String, String> {
-    if op == "machine" {
-        return origin_machine::local().map(|name| format!("{name}\n"));
-    }
-    if op == "event-regex" {
-        return Ok(PATTERN.into());
-    }
-    let mut text = String::new();
-    let mut input = input;
-    input.read_to_string(&mut text).map_err(|e| e.to_string())?;
-    let result = if op == "event-read" {
-        serde_json::to_string(&parse(&text)?).map_err(|e| e.to_string())?
-    } else {
-        format(&serde_json::from_str(&text).map_err(|e| e.to_string())?)?
-    };
-    Ok(format!("{result}\n"))
+    ordinary_io::run(op, input, origin_machine::local, |event| {
+        serde_json::to_string(event).map_err(|e| e.to_string())
+    })
 }
