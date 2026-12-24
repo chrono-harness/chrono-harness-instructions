@@ -364,6 +364,11 @@ fn machine_configuration_precedes_hostname_and_invalid_input_stays_private() {
     let run = |input: &str| {
         format_with_machine_source(input, dir.path(), || panic!("unexpected hostname lookup"))
     };
+    let longest = "x".repeat(100);
+    std::fs::write(&config, format!("{longest}\r\n")).unwrap();
+    assert_eq!(parse(&run(&local).unwrap()).unwrap().machine, longest);
+    std::fs::write(&config, format!("{longest}\r\nx")).unwrap();
+    assert!(run(&local).is_err());
     for text in ["desk-7", "desk-7\n", "desk-7\r\n"] {
         std::fs::write(&config, text).unwrap();
         assert_eq!(parse(&run(&local).unwrap()).unwrap().machine, "desk-7");
@@ -372,6 +377,8 @@ fn machine_configuration_precedes_hostname_and_invalid_input_stays_private() {
         "",
         "not public",
         "desk\nother",
+        "desk-7\n\n",
+        "desk-7\r",
         "192.0.2.1",
         "2001:db8::1",
         "ip-192-0-2-1",
@@ -420,4 +427,126 @@ fn machine_must_fit_on_one_visible_line() {
     }
     event.machine = "a".repeat(100);
     assert_eq!(parse(&format(&event).unwrap()).unwrap(), event);
+}
+#[cfg(verus_keep_ghost)]
+verus! {
+fn machine_sources_keep_their_first_result(alias: String, error: String) {
+    use super::layout::*;
+    let supplied = reported_machine(Machine::Alias(alias), || Err(String::new()));
+    assert(supplied == Ok::<String, String>(alias));
+    let omitted = reported_machine(Machine::Local, || -> (r: Result<String, String>)
+        ensures r == Err::<String, String>(error), { Err(error) });
+    assert(omitted == Err::<String, String>(error));
+    let relative_home = absolute_home(Some(42u8), false);
+    assert(relative_home.is_none());
+    let absolute = absolute_home(Some(42u8), true);
+    assert(absolute == Some(42u8));
+    let read = |n: u8| -> (r: Result<u8,u8>) ensures r == Err::<u8,u8>(n), { Err(n) };
+    let host = || -> (r: Result<u8,u8>) ensures r == Ok::<u8,u8>(7), { Ok(7) };
+    let found = configured_machine(Ok::<u8,(bool,u8)>(3), &read, &host);
+    assert(found == Err::<u8,u8>(3));
+    let missing = configured_machine(Err::<u8,_>((true, 4u8)), &read, &host);
+    assert(missing == Ok::<u8,u8>(7));
+    let denied = configured_machine(Err::<u8,_>((false, 4u8)), &read, &host);
+    assert(denied == Err::<u8,u8>(4));
+}
+
+fn only_bounded_observations_are_accepted() {
+    use super::layout::*;
+    let line = alias_end(&[97u8, 10, 13, 10]);
+    assert(line == 2);
+    let bare = alias_end(&[97u8, 13]);
+    assert(bare == 2);
+    let failed = host_read(-1, &[97u8, 0]);
+    assert(failed is Failed);
+    let full = host_read(0, &[97u8, 98]);
+    assert(full is Truncated);
+    let observed = host_read(0, &[97u8, 0, 98, 0]);
+    assert(observed == HostRead::Complete(1));
+    let dotted = host_end(&[97u8, 46]);
+    assert(dotted == Some(1usize));
+    let empty = host_end(&[46u8]);
+    assert(empty.is_none());
+}
+}
+
+#[test]
+fn machine_lookup_rejects_unusable_homes_and_only_falls_back_for_missing_files() {
+    use chrono_instructions::github_event::resolve_machine;
+    use std::{io, path::Path};
+
+    for home in [None, Some(Path::new("relative"))] {
+        let error = resolve_machine(
+            home,
+            |_| panic!("opened a file without an absolute home"),
+            || panic!("read host without an absolute home"),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("cannot locate home directory;"));
+    }
+    let home = tempfile::tempdir().unwrap();
+    for kind in [
+        io::ErrorKind::NotADirectory,
+        io::ErrorKind::PermissionDenied,
+    ] {
+        let error = resolve_machine(
+            Some(home.path()),
+            |path| {
+                assert_eq!(path, home.path().join(".chrono-harness/machine"));
+                Err(io::Error::new(kind, "private details"))
+            },
+            || panic!("hostname fallback on {kind}"),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            format!(
+                "cannot open machine configuration: {kind}; set a public alias in ~/.chrono-harness/machine"
+            )
+        );
+    }
+    let missing = resolve_machine(
+        Some(home.path()),
+        |_| Err(io::ErrorKind::NotFound.into()),
+        || Err("host unavailable".into()),
+    );
+    assert_eq!(missing, Err("host unavailable".into()));
+}
+
+#[test]
+fn machine_hostname_respects_status_and_first_nul_within_the_buffer() {
+    use chrono_instructions::github_event::{hostname, resolve_machine};
+    let failed = hostname(|bytes| {
+        bytes[..3].copy_from_slice(b"ok\0");
+        -1
+    });
+    assert!(failed.unwrap_err().starts_with("cannot read hostname;"));
+    let truncated = hostname(|bytes| {
+        assert_eq!(bytes.len(), 256);
+        bytes.fill(b'x');
+        0
+    });
+    assert!(truncated.unwrap_err().starts_with("hostname too long;"));
+    let full = hostname(|bytes| {
+        bytes[..255].fill(b'x');
+        0
+    });
+    assert_eq!(full.unwrap(), vec![b'x'; 255]);
+    let home = tempfile::tempdir().unwrap();
+    let read = |value: &[u8]| {
+        resolve_machine(
+            Some(home.path()),
+            |_| Err(std::io::ErrorKind::NotFound.into()),
+            || {
+                hostname(|bytes| {
+                    bytes[..value.len()].copy_from_slice(value);
+                    0
+                })
+            },
+        )
+    };
+    assert_eq!(read(b"Studio-A.\0ignored").unwrap(), "cozy-wood-barn-raven");
+    for empty in [b"\0".as_slice(), b".\0"] {
+        assert!(read(empty).unwrap_err().starts_with("empty hostname;"));
+    }
 }

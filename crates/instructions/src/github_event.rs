@@ -10,6 +10,106 @@ use vstd::prelude::*;
 #[cfg(verus_keep_ghost)]
 use vstd::string::StringSliceAdditionalSpecFns;
 
+// Serde distinguishes an omitted field from a supplied (even invalid) alias.
+#[cfg_attr(not(verus_keep_ghost), derive(serde::Deserialize, Default))]
+#[cfg_attr(not(verus_keep_ghost), serde(untagged))]
+pub(crate) enum Machine {
+    Alias(String),
+    #[cfg_attr(not(verus_keep_ghost), default)]
+    #[cfg_attr(not(verus_keep_ghost), serde(skip))]
+    Local,
+}
+
+verus! {
+
+pub(crate) fn reported_machine<F: FnOnce() -> Result<String, String>>(
+    input: Machine, local: F,
+) -> (out: Result<String, String>)
+    requires input is Local ==> local.requires(()),
+    ensures match input {
+        Machine::Alias(alias) => out == Ok::<String, String>(alias),
+        Machine::Local => local.ensures((), out),
+    },
+{
+    match input {
+        Machine::Alias(alias) => Ok(alias),
+        Machine::Local => local(),
+    }
+}
+
+pub(crate) fn absolute_home<T>(home: Option<T>, absolute: bool) -> (out: Option<T>)
+    ensures out == if absolute { home } else { None },
+{
+    if absolute { home } else { None }
+}
+
+/// The missing flag describes open only. A read or validation error is final.
+pub(crate) fn configured_machine<A,T,E,R: FnOnce(A) -> Result<T,E>, H: FnOnce() -> Result<T,E>>(
+    opened: Result<A,(bool,E)>, read: R, host: H,
+) -> (out: Result<T,E>)
+    requires
+        forall|a:A| opened == Ok::<A,(bool,E)>(a) ==> read.requires((a,)),
+        forall|e:E| opened == Err::<A,(bool,E)>((true,e)) ==> host.requires(()),
+    ensures match opened {
+        Ok(a) => read.ensures((a,), out),
+        Err((missing,e)) => if missing { host.ensures((), out) } else { out == Err::<T,E>(e) },
+    },
+{
+    match opened {
+        Ok(file) => read(file),
+        Err((true,_)) => host(),
+        Err((false,error)) => Err(error),
+    }
+}
+
+/// Remove at most one LF or CRLF. Further line breaks must reach valid_name.
+pub(crate) fn alias_end(bytes: &[u8]) -> (end: usize)
+    ensures end <= bytes.len(),
+        end == if bytes.len() >= 2 && bytes@[bytes.len()-2] == 13 && bytes@[bytes.len()-1] == 10 {
+            bytes.len()-2
+        } else if bytes.len() > 0 && bytes@[bytes.len()-1] == 10 { bytes.len()-1 }
+        else { bytes.len() as int },
+{
+    let n = bytes.len();
+    if n == 0 || bytes[n-1] != 10 { return n; }
+    if n >= 2 && bytes[n-2] == 13 { n-2 } else { n-1 }
+}
+
+pub(crate) enum HostRead { Failed, Truncated, Complete(usize) }
+
+/// A failed call has no usable bytes. A successful call still needs a terminator.
+pub(crate) fn host_read(status: i32, bytes: &[u8]) -> (out: HostRead)
+    ensures match out {
+        HostRead::Failed => status != 0,
+        HostRead::Truncated => status == 0 &&
+            forall|j:int| 0 <= j < bytes.len() ==> #[trigger] bytes@[j] != 0,
+        HostRead::Complete(n) => status == 0 && n < bytes.len() && bytes@[n as int] == 0 &&
+            forall|j:int| 0 <= j < n ==> #[trigger] bytes@[j] != 0,
+    },
+{
+    if status != 0 { return HostRead::Failed; }
+    for i in 0..bytes.len()
+        invariant status == 0, forall|j:int| 0 <= j < i ==> #[trigger] bytes@[j] != 0,
+    {
+        if bytes[i] == 0 { return HostRead::Complete(i); }
+    }
+    HostRead::Truncated
+}
+
+/// Drop a single DNS root dot and reject an empty result before normalization.
+pub(crate) fn host_end(bytes: &[u8]) -> (end: Option<usize>)
+    ensures end == if bytes.len() == 0 || (bytes.len() == 1 && bytes@[0] == 46) {
+        None
+    } else if bytes@[bytes.len()-1] == 46 { Some((bytes.len()-1) as usize) }
+    else { Some(bytes.len()) },
+{
+    let n = bytes.len();
+    if n == 0 { return None; }
+    if bytes[n-1] != 46 { return Some(n); }
+    if n == 1 { None } else { Some(n-1) }
+}
+}
+
 verus! {
 
 pub(crate) fn round_trip(machine: &str, expected: Option<&str>, fields: bool) -> (ok: bool)
@@ -345,18 +445,9 @@ pub struct ReportedEvent {
 
 #[cfg(not(verus_keep_ghost))]
 mod origin_machine {
-    use super::{AgentEvent, ReportedEvent};
+    use super::{AgentEvent, Machine, ReportedEvent};
     use serde::Deserialize;
     use sha2::{Digest, Sha256};
-
-    #[derive(Deserialize, Default)]
-    #[serde(untagged)]
-    enum Machine {
-        Alias(String),
-        #[default]
-        #[serde(skip)]
-        Local,
-    }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -368,15 +459,12 @@ mod origin_machine {
     }
 
     impl Input {
-        // verus-boundary 4f1b3e9198eb4f9af720d45898194c22903627c9a4c121c40adc5a2f384825be Resolve the omitted machine through the supplied OS reader and retain a supplied alias.
+        // verus-boundary b793f9370d62a00d65bc5dca69e613314a2d347cceb3402bfc0841ffd1c02279 Pass the deserialized source to reported_machine and keep the event fields.
         fn resolve(
             self,
             local: impl FnOnce() -> Result<String, String>,
         ) -> Result<ReportedEvent, String> {
-            let machine = match self.machine {
-                Machine::Alias(alias) => alias,
-                Machine::Local => local()?,
-            };
+            let machine = super::reported_machine(self.machine, local)?;
             Ok(ReportedEvent {
                 fields: self.fields,
                 machine,
@@ -463,88 +551,92 @@ mod origin_machine {
         Ok(())
     }
 
-    // verus-boundary 1ee46ff680f379f517c905117101ade66dff08000c0f7972cddf09a90d60afa1 Read the platform hostname using libc's bounded buffer.
-    fn hostname() -> Result<Vec<u8>, String> {
+    // verus-boundary 2ae4043dc05cf8bd5846509d8bfc035ffe0ec51b233e7630377c029e92f94d44 Feed the observed status and bounded buffer to host_read and copy its accepted prefix.
+    pub fn hostname(read: impl FnOnce(&mut [u8]) -> i32) -> Result<Vec<u8>, String> {
+        use super::HostRead;
         let mut bytes = [0u8; 256];
-        // gethostname fills at most the supplied buffer. Reject truncated hostnames.
-        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
-            return Err(format!("cannot read hostname; {HINT}"));
+        match super::host_read(read(&mut bytes), &bytes) {
+            HostRead::Failed => Err(format!("cannot read hostname; {HINT}")),
+            HostRead::Truncated => Err(format!("hostname too long; {HINT}")),
+            HostRead::Complete(n) => Ok(bytes[..n].to_vec()),
         }
-        let len = bytes
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or_else(|| format!("hostname too long; {HINT}"))?;
-        Ok(bytes[..len].to_vec())
     }
 
-    // verus-boundary 7b08aaf6db2df586e11f2f3bd9cd6e676f188c34086262dce98984029c1985c6 Read the optional alias file or hash the hostname with SHA-256 and format the four public words.
-    fn resolve(
-        home: &std::path::Path,
+    // verus-boundary 942890f3cb7ab0a6c151e742f693d65c27154b1778b16125b6725e7de426be86 Supply OS path and open observations, bounded text and hostname bytes to the machine decisions and render the public words.
+    pub fn resolve(
+        home: Option<&std::path::Path>,
+        open: impl FnOnce(&std::path::Path) -> std::io::Result<std::fs::File>,
         read_host: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<String, String> {
         use std::io::Read;
-        match std::fs::File::open(home.join(CONFIG)) {
-            Ok(file) => {
+        let home = super::absolute_home(home, home.is_some_and(|dir| dir.is_absolute()))
+            .ok_or_else(|| format!("cannot locate home directory; {HINT}"))?;
+        let opened = open(&home.join(CONFIG)).map_err(|e| {
+            (
+                e.kind() == std::io::ErrorKind::NotFound,
+                format!("cannot open machine configuration: {}; {HINT}", e.kind()),
+            )
+        });
+        super::configured_machine(
+            opened,
+            |file| {
                 let mut text = String::new();
                 // Read one byte past the maximum length including CRLF.
                 file.take(103)
                     .read_to_string(&mut text)
                     .map_err(|_| format!("cannot read machine configuration; {HINT}"))?;
-                let alias = text
-                    .strip_suffix("\r\n")
-                    .or_else(|| text.strip_suffix('\n'))
-                    .unwrap_or(&text);
-                public_name(alias)?;
-                return Ok(alias.to_owned());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(format!(
-                    "cannot open machine configuration: {}; {HINT}",
-                    e.kind()
-                ));
-            }
-        }
-        let mut host = read_host()?;
-        if host.last() == Some(&b'.') {
-            host.pop();
-        }
-        if host.is_empty() {
-            return Err(format!("empty hostname; {HINT}"));
-        }
-        host.make_ascii_lowercase();
-        let digest = Sha256::new()
-            .chain_update(b"chrono-instructions/github-event/hostname/v1\0")
-            .chain_update(host)
-            .finalize();
-        let bits = u64::from_be_bytes(digest[..8].try_into().unwrap());
-        Ok([55, 46, 37, 28]
-            .map(|shift| WORDS[((bits >> shift) & 511u64) as usize])
-            .join("-"))
+                text.truncate(super::alias_end(text.as_bytes()));
+                public_name(&text)?;
+                Ok(text)
+            },
+            || {
+                let mut host = read_host()?;
+                let end =
+                    super::host_end(&host).ok_or_else(|| format!("empty hostname; {HINT}"))?;
+                host.truncate(end);
+                host.make_ascii_lowercase();
+                let digest = Sha256::new()
+                    .chain_update(b"chrono-instructions/github-event/hostname/v1\0")
+                    .chain_update(host)
+                    .finalize();
+                let bits = u64::from_be_bytes(digest[..8].try_into().unwrap());
+                Ok([55, 46, 37, 28]
+                    .map(|shift| WORDS[((bits >> shift) & 511u64) as usize])
+                    .join("-"))
+            },
+        )
     }
 
-    // verus-boundary d0a91144ffece895bbd32126604a78ab8fded52cf536931a30ba9567d4e245f8 Resolve the current user's home directory and bind the hostname reader.
+    // verus-boundary 39b55f612d82b96320ea6831a19102cfb47218472e2146b9d4b355910ac99b3a Bind the system home, configuration opener and bounded libc reader to resolve.
     pub(super) fn local() -> Result<String, String> {
-        let home = std::env::home_dir()
-            .filter(|dir| dir.is_absolute())
-            .ok_or_else(|| format!("cannot locate home directory; {HINT}"))?;
-        resolve(&home, hostname)
+        resolve(
+            std::env::home_dir().as_deref(),
+            |path| std::fs::File::open(path),
+            || {
+                // SAFETY: gethostname can fill at most the supplied writable slice.
+                hostname(|bytes| unsafe {
+                    libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len())
+                })
+            },
+        )
     }
 
     #[cfg(feature = "test-support")]
-    // verus-boundary becc4d6fbe9ea251ba5e17d87b898cdba557b26d7cadc32d0c1eccdd4e93d35a Inject a test-only host reader into the ordinary JSON formatting path.
+    // verus-boundary e5f186630dbc83bd029f288731c8373a5c6168cd2a2a37360634151a4c480ec0 Inject a test-only host reader into the ordinary JSON formatting path.
     pub fn format_with_machine_source(
         input: &str,
         home: &std::path::Path,
         read_host: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<String, String> {
         let input: Input = serde_json::from_str(input).map_err(|e| e.to_string())?;
-        super::format(&input.resolve(|| resolve(home, read_host))?)
+        super::format(
+            &input.resolve(|| resolve(Some(home), |path| std::fs::File::open(path), read_host))?,
+        )
     }
 }
 
 #[cfg(all(not(verus_keep_ghost), feature = "test-support"))]
-pub use origin_machine::{WORDS, format_with_machine_source};
+pub use origin_machine::{WORDS, format_with_machine_source, hostname, resolve as resolve_machine};
 
 #[cfg(not(verus_keep_ghost))]
 pub(crate) use origin_machine::public_name;
