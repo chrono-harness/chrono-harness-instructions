@@ -19,6 +19,10 @@ mod publish_rules;
 #[cfg(verus_keep_ghost)]
 use policy::publish_rules;
 
+#[cfg(verus_keep_ghost)]
+#[path = "fixtures/publication_git.rs"]
+mod publication_git;
+
 #[path = "../../../.chrono-harness/ci/host_adapters.rs"]
 mod host_adapters;
 
@@ -539,6 +543,28 @@ fn absent_native_result(lines: &[&[u8]], expected: &[u8])
     let present = policy::required_consumers::has_line(lines, expected);
     assert(!present);
 }
+
+#[cfg(verus_keep_ghost)]
+fn required_names_stop_at_the_first_gap(name: String) {
+    use policy::required_consumers::{Coverage, coverage};
+    let none = coverage(&[], &[]);
+    assert(none is Empty);
+    let invalid = coverage(&[], &[None, Some(name.clone())]);
+    assert(invalid is InvalidName);
+    let names = [Some(name), None];
+    let missing = coverage(&[], &names);
+    assert(missing matches Coverage::Missing(n) && n@ == name@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn abnormal_git_status_is_never_a_change() {
+    let lost = publish_rules::git_code(None);
+    let result = publish_rules::staged_change(lost);
+    assert(lost == -1 && result.is_none());
+    let failed = publish_rules::git_code(Some(37));
+    assert(failed == 37);
+}
+
 fn expect_true(actual: bool)
     requires actual,
 {
@@ -1012,5 +1038,101 @@ fn native_recipe_requires_actual_success_for_each_registered_consumer() {
         let mut missing = lines;
         missing[i] = b"test other ... ok";
         assert!(!required_consumers::has_line(&missing, row.as_bytes()));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn consumer_process_checks_every_name_in_argument_order() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("native output");
+    let check = |args: &[&OsStr], expected: Option<&str>| {
+        let output = Command::new(env!("CARGO_BIN_EXE_required_consumers"))
+            .env_clear()
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(expected.is_some())),
+            "{args:?} {error}"
+        );
+        match expected {
+            None => assert!(error.is_empty()),
+            Some(message) => assert!(error.contains(message), "{args:?} {error}"),
+        }
+    };
+    let file = log.as_os_str();
+    let a = OsStr::new("first");
+    let b = OsStr::new("second");
+    let bad = OsStr::from_bytes(&[0xff]);
+    let missing = "E_VERUS_COVERAGE: missing passed test second";
+    check(&[], Some("expected libtest output path"));
+    check(&[file], Some("NotFound"));
+    std::fs::write(
+        &log,
+        b"test first ... ok\ntest second ... ignored\ntest second ... ok \n",
+    )
+    .unwrap();
+    check(&[file], Some("expected named consumers"));
+    check(&[file, a, b], Some(missing));
+    check(&[file, b, bad], Some(missing));
+    check(&[file, a, bad, b], Some("non-UTF-8 test name"));
+    std::fs::write(&log, b"\xff\ntest second ... ok\ntest first ... ok").unwrap();
+    check(&[file, a, b, a], None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn publication_process_reports_source_and_git_failures_before_checkout() {
+    use std::{fs, os::unix::fs::symlink, process::Command};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    symlink(env!("CARGO_BIN_EXE_publication_git"), root.join("git")).unwrap();
+    for (reply, error) in [
+        ("missing", Some("NotPresent")),
+        ("signal", Some("git exited with -1")),
+        ("failed", Some("git exited with 37")),
+        ("invalid", Some("FromUtf8Error")),
+        ("stale", None),
+    ] {
+        let host = root.join(reply);
+        let licenses = host.join("docs/licenses");
+        fs::create_dir_all(&licenses).unwrap();
+        fs::write(licenses.join("methodology-attribution.md"), b"source").unwrap();
+        fs::write(licenses.join("trureturing-Apache-2.0.txt"), b"license").unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_publish_rules"));
+        command
+            .env_clear()
+            .env("PATH", root)
+            .env("REPLY", reply)
+            .current_dir(&host);
+        if reply != "missing" {
+            command.env("SOURCE_SHA", "checked");
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(error.is_some())),
+            "{reply}: {stderr}"
+        );
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            host.join("observed").exists(),
+            reply != "missing",
+            "{stderr}"
+        );
+        assert_eq!(stderr.contains("fixture: observed dev"), reply != "missing");
+        if let Some(message) = error {
+            assert!(stderr.contains(message), "{reply}: {stderr}");
+        } else {
+            assert_eq!(stderr, "fixture: observed dev\n");
+        }
+        assert!(!host.join("rules.json").exists());
     }
 }
