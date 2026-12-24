@@ -48,6 +48,55 @@ fn signed_admission_boundaries() {
 }
 
 #[cfg(verus_keep_ghost)]
+fn protected_inputs_and_binding_admission() {
+    use policy::signed_event::*;
+    let early = ordered(Err::<u8,u8>(7), || Err::<u8,u8>(8));
+    let late = ordered(Ok::<u8,u8>(1), || -> (r: Result<u8,u8>)
+        ensures r == Err::<u8,u8>(8), { Err(8) });
+    let pair = ordered(Ok::<u8,u8>(3), || -> (r: Result<u8,u8>)
+        ensures r == Ok::<u8,u8>(4), { Ok(4) });
+    assert(early == Err::<(u8,u8),u8>(7));
+    assert(late == Err::<(u8,u8),u8>(8));
+    assert(pair == Ok::<(u8,u8),u8>((3,4)));
+    let denied = admit_binding(9u8, true, true, false, true);
+    let miss = admit_binding(8u8, true, true, true, false);
+    let hit = admit_binding(7u8, true, true, true, true);
+    assert(denied is Err && miss == Ok::<Option<u8>,&str>(None) &&
+        hit == Ok::<Option<u8>,&str>(Some(7)));
+    expect(signing_key_allowed(true, false));
+    expect(!signing_key_allowed(true, true));
+    expect(!signing_key_allowed(false, false));
+}
+
+#[cfg(verus_keep_ghost)]
+fn a_later_binding_error_overrides_a_match() {
+    use policy::signed_event::*;
+    let visit = |_:u8, i:usize| -> (r: Result<(u8,Option<u8>),usize>)
+        ensures r == if i == 0 { Ok((1u8,Some(7u8))) } else { Err(i) },
+    { if i == 0 { Ok((1u8,Some(7u8))) } else { Err(i) } };
+    let missing = || -> (e:usize) ensures e == 9, { 9usize };
+    let out = select_binding(3, 0u8, visit, missing);
+    proof {
+        let trace = choose|t: Seq<(u8,Option<u8>)>| #[trigger] binding_prefix(0u8,&visit,t) &&
+            match out {
+                Ok(k) => t.len() == 4 && t.last().1 == Some(k),
+                Err(e) => if t.len() == 4 { t.last().1.is_none() && missing.ensures((),e) }
+                    else { t.len() <= 3 && visit.ensures((t.last().0,(t.len()-1) as usize),Err(e)) },
+            };
+        assert forall|j:int| 0 <= j < trace.len()-1 implies #[trigger] trace[j].0 == 0
+            && j == 0 && trace[j+1].1 == Some(7u8) by {
+            assert(binding_step(&visit,j as usize,trace[j],trace[j+1]));
+        }
+        if trace.len() > 2 { assert(trace[1].0 == 0); }
+        assert(trace.len() <= 2);
+        assert(trace.len() == 2);
+        assert(trace[0].0 == 0);
+        assert(trace[1].1 == Some(7u8));
+    }
+    assert(out == Err::<u8,usize>(1usize));
+}
+
+#[cfg(verus_keep_ghost)]
 fn protected_binding_requires_both_names(p: &[u8], m: &[u8], other_p: &[u8], other_m: &[u8])
     requires p@ != other_p@, m@ != other_m@,
 {
@@ -208,6 +257,30 @@ fn roundtrip_compares_every_field() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn source_read_precedes_request_and_returns_the_original_error() {
+    use chrono_instructions::signed_event::sign_from_file;
+    use std::io::{Error, ErrorKind};
+
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("object");
+    let key = temp.path().join("unused");
+    let read_error = || {
+        sign_from_file("{", &source, &key)
+            .unwrap_err()
+            .downcast::<Error>()
+            .unwrap()
+            .kind()
+    };
+    assert_eq!(read_error(), ErrorKind::NotFound);
+    std::fs::write(&source, [0xff]).unwrap();
+    assert_eq!(read_error(), ErrorKind::InvalidData);
+    std::fs::write(&source, "{}").unwrap();
+    let err = sign_from_file("{", &source, &key).unwrap_err();
+    assert!(err.downcast::<serde_json::Error>().unwrap().is_eof());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn signed_identity_survives_account_switches_and_rejects_forgery_and_relocation() {
     use chrono_instructions::github_event::{AgentEvent, ReportedEvent, format};
     use chrono_instructions::signed_event::{sign, verify};
@@ -275,6 +348,101 @@ fn signed_identity_survives_account_switches_and_rejects_forgery_and_relocation(
         assert_eq!(verified["github"]["author_association"], association);
     }
     let original = source.clone();
+    let path = temp.path().join("observation");
+    std::fs::write(&path, original.to_string()).unwrap();
+    let from_file = chrono_instructions::signed_event::sign_from_file(
+        &request.to_string(),
+        &path,
+        &temp.path().join("build-b"),
+    )
+    .unwrap();
+    let mut reread = original.clone();
+    reread["body"] = from_file.into();
+    let reversed = json!([bindings[1], bindings[0]]);
+    assert_eq!(
+        verify(&reread.to_string(), &reversed.to_string()).unwrap(),
+        verify(&original.to_string(), &trust).unwrap()
+    );
+
+    // No file at this path. Earlier failures must win over opening it.
+    let unused = temp.path().join("unused");
+    let mut invalid = request.clone();
+    invalid["principal"] = "!".into();
+    invalid["machine"] = "!".into();
+    let json_error = |input: &str| {
+        sign(input, "!", &unused)
+            .unwrap_err()
+            .downcast::<serde_json::Error>()
+            .unwrap()
+    };
+    assert!(json_error("{").is_eof());
+    assert!(json_error(&invalid.to_string()).is_syntax());
+    let error =
+        |input: &Value| sign(&input.to_string(), &original.to_string(), &unused).unwrap_err();
+    assert_eq!(
+        error(&invalid).to_string(),
+        "invalid principal or machine name"
+    );
+    invalid["principal"] = "release".into();
+    invalid["body"] = "bad\r".into();
+    assert!(
+        error(&invalid)
+            .to_string()
+            .starts_with("invalid machine name")
+    );
+    invalid["machine"] = "build-b".into();
+    let mut bad_object = original.clone();
+    bad_object["user"]["id"] = 0.into();
+    assert_eq!(
+        sign(&invalid.to_string(), &bad_object.to_string(), &unused)
+            .unwrap_err()
+            .to_string(),
+        "bare carriage return"
+    );
+    assert!(
+        sign(&request.to_string(), &bad_object.to_string(), &unused)
+            .unwrap_err()
+            .to_string()
+            .starts_with("expected a github.com object")
+    );
+
+    let rejected = |rows: Value| {
+        verify(&original.to_string(), &rows.to_string())
+            .unwrap_err()
+            .to_string()
+    };
+    let mut duplicate_name = bindings[0].clone();
+    duplicate_name["machine"] = "build-b".into();
+    let ambiguous = "ambiguous or unsupported trust binding";
+    assert_eq!(rejected(json!([bindings[1], duplicate_name])), ambiguous);
+    let mut invalid_name = bindings[0].clone();
+    invalid_name["principal"] = "!".into();
+    assert_eq!(
+        rejected(json!([bindings[1], invalid_name])),
+        "invalid principal or machine name"
+    );
+    assert_eq!(rejected(json!([bindings[0], invalid_name])), ambiguous);
+    let missing = "unregistered principal and machine";
+    assert_eq!(rejected(json!([])), missing);
+    assert_eq!(rejected(json!([bindings[0]])), missing);
+    let mut malformed = original.clone();
+    malformed["body"] = "not an event".into();
+    assert_eq!(
+        verify(&malformed.to_string(), "!").unwrap_err().to_string(),
+        "protected identity requires a signed v5 event"
+    );
+    malformed["body"] = original["body"]
+        .as_str()
+        .unwrap()
+        .replace("sig=", "sig=!")
+        .into();
+    assert_eq!(
+        verify(&malformed.to_string(), "[]")
+            .unwrap_err()
+            .to_string(),
+        missing
+    );
+    assert!(verify(&malformed.to_string(), &trust).is_err());
     for (path, substitute) in [
         ("/user/id", json!(610)),
         ("/node_id", json!("IC_example2")),
