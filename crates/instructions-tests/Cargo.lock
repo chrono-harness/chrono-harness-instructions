@@ -123,6 +123,7 @@ name = "chrono-instructions-tests"
 version = "0.1.0"
 dependencies = [
  "chrono-instructions",
+ "libc",
  "serde_json",
  "serde_yaml_ng",
  "sha2",

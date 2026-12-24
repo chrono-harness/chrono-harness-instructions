@@ -36,6 +36,14 @@ pub fn staged_change(status: i32) -> (changed: Option<bool>)
     match status { 0 => Some(false), 1 => Some(true), _ => None }
 }
 
+/// A terminated process without an exit code can indicate neither
+/// success (0) nor a staged change (1).
+pub fn git_code(status: Option<i32>) -> (code: i32)
+    ensures match status { Some(value) => code == value, None => code == -1 },
+{
+    match status { Some(value) => value, None => -1 }
+}
+
 #[derive(Clone, Copy)]
 pub enum Change { Orphan, Fetch, Detach, Add, Commit, Push }
 
@@ -271,7 +279,7 @@ mod host {
 #[cfg(not(verus_keep_ghost))]
 pub use host::{GitResult, publish, run};
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 87d7545ad6f2a88a1153e168a7bbf87585315a70c389e7102ef703c4d20d1ca1 Connect the system adapters to run and return its result through Rust termination.
+// verus-boundary f39e0d0527c10dcb65e1d06ae40d2f12c355a077ebf7499368bbe17a32142100 Connect OS inputs, Git stdout and status via git_code to run and return its result through Rust termination.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         env, fs, io,
@@ -287,7 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .stderr(Stdio::inherit())
                 .output()?;
             Ok(GitResult {
-                code: result.status.code().unwrap_or(-1),
+                code: git_code(result.status.code()),
                 stdout: String::from_utf8(result.stdout).map_err(io::Error::other)?,
             })
         },
