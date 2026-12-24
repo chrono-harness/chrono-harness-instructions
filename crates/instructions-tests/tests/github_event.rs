@@ -183,6 +183,168 @@ fn public_v2_events_remain_readable_and_mixed_records_are_ambiguous() {
     let new = format(&e).unwrap();
     assert!(parse(&format!("{old}\n\n{new}")).is_err());
     assert!(parse(&format!("{new}\n\n{old}")).is_err());
+    assert_eq!(
+        parse(&format!("prose\n{old}\n\n{new}")).unwrap_err(),
+        "unknown: expected one final top-level event"
+    );
+    assert_eq!(parse(&format!("> prose\n> {old}\n\n{new}")).unwrap(), e);
+}
+
+#[test]
+fn markdown_errors_precede_the_final_separator_check() {
+    let event = sample();
+    let frame = format(&event).unwrap();
+    let conflict = frame.replacen(&event.fields.event, &event.fields.task, 1);
+    assert_eq!(
+        parse(&format!("note\n{frame}")).unwrap_err(),
+        "unknown: missing blank separator"
+    );
+    assert!(
+        parse(&format!("note\n{conflict}"))
+            .unwrap_err()
+            .contains("opening and closing")
+    );
+    assert_eq!(
+        parse(&format!("note\n{conflict}\n\nmore")).unwrap_err(),
+        "unknown: expected a top-level visible event summary"
+    );
+    assert_eq!(
+        parse(&format!("note\r\n{conflict}\r")).unwrap_err(),
+        "unknown: bare carriage return"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn ordinary_conversions_stop_at_the_first_read_decode_or_render_error() {
+    use chrono_instructions::github_event::command_with;
+    use std::io::{self, Read};
+
+    struct LateError;
+    impl Read for LateError {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("late stdin failure"))
+        }
+    }
+    let event = sample();
+    let frame = format(&event).unwrap();
+    let json = serde_json::to_string(&event).unwrap();
+    let no_lookup = || panic!("unexpected machine lookup");
+    let encode = |e: &ReportedEvent| serde_json::to_string(e).map_err(|err| err.to_string());
+    for (op, input, output) in [
+        ("event-read", &frame, &json),
+        ("event-format", &json, &frame),
+    ] {
+        assert_eq!(
+            command_with(op, input.as_bytes(), no_lookup, encode),
+            Ok(format!("{output}\n"))
+        );
+        let late = input.as_bytes().chain(LateError);
+        assert_eq!(
+            command_with(op, late, no_lookup, encode),
+            Err("late stdin failure".into()),
+            "{op}"
+        );
+    }
+    assert_eq!(
+        command_with("event-read", "bad".as_bytes(), no_lookup, |_| panic!(
+            "encoded invalid event"
+        )),
+        Err("unknown: expected one final top-level event".into())
+    );
+    assert_eq!(
+        command_with("event-read", frame.as_bytes(), no_lookup, |e| {
+            assert_eq!(e, &event);
+            Err("encode failure".into())
+        }),
+        Err("encode failure".into())
+    );
+    let invalid = json.replace("build-a", "BAD");
+    let no_encode = |_: &ReportedEvent| panic!("unexpected JSON encoding");
+    assert!(
+        command_with("event-format", invalid.as_bytes(), no_lookup, no_encode)
+            .unwrap_err()
+            .starts_with("invalid machine name")
+    );
+    assert!(
+        command_with("event-format", &b"{"[..], no_lookup, no_encode)
+            .unwrap_err()
+            .contains("EOF")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn machine_and_regex_never_consume_stdin() {
+    use chrono_instructions::github_event::{PATTERN, command_with};
+    struct NoInput;
+    impl std::io::Read for NoInput {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            panic!("unexpected read")
+        }
+    }
+    let no_encode = |_: &ReportedEvent| panic!("unexpected JSON encoding");
+    assert_eq!(
+        command_with(
+            "event-regex",
+            NoInput,
+            || panic!("unexpected lookup"),
+            no_encode
+        ),
+        Ok(PATTERN.to_string())
+    );
+    assert_eq!(
+        command_with("machine", NoInput, || Ok("build-a".into()), no_encode),
+        Ok("build-a\n".into())
+    );
+    assert_eq!(
+        command_with(
+            "machine",
+            NoInput,
+            || Err("lookup failed".into()),
+            no_encode
+        ),
+        Err("lookup failed".into())
+    );
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+fn nested_blocks_preserve_the_previous_paragraph(a: &[u8], b: &[u8]) {
+    use super::layout::*;
+    let mut depth = 0usize;
+    let mut last = None;
+    let first = observe(&mut depth, &mut last, Block::Paragraph, 2, a);
+    let nested = observe(&mut depth, &mut last, Block::Html, 3, b);
+    let _ = observe(&mut depth, &mut last, Block::End, 4, b);
+    let _ = observe(&mut depth, &mut last, Block::Paragraph, 5, b);
+    assert(first == Some(Block::Paragraph) && nested == Some(Block::Other));
+    assert(last == Some((2usize, a)) && depth == 2);
+    let _ = observe(&mut depth, &mut last, Block::End, 6, b);
+    let _ = observe(&mut depth, &mut last, Block::End, 7, a);
+    let _ = observe(&mut depth, &mut last, Block::Paragraph, 8, b);
+    assert(last == Some((8usize, b)) && depth == 1);
+    let mut markers = Vec::new();
+    record(&mut markers, Some(Marker::Opening(0)));
+    record(&mut markers, None);
+    record(&mut markers, Some(Marker::Closing(10)));
+    let frame = select_frame(&markers);
+    assert(frame == Frame::Framed(0,10));
+}
+
+fn conversion_errors_survive_later_failures(error: String) {
+    use super::layout::*;
+    proof { reveal_strlit("event-read"); reveal_strlit("machine"); reveal_strlit("event-regex"); }
+    let early = ordinary("event-read", "", || Ok(String::new()),
+        || -> (r: Result<String,String>) ensures r == Err::<String,String>(error), { Err(error) },
+        |s:String| Ok(s), |s:String| Ok(s));
+    assert(early == Err::<String,String>(error));
+    let invalid = render_event(Err::<u8,u8>(7), |_| Err(9u8));
+    assert(invalid == Err::<String,u8>(7));
+    let failed = render_event(Ok::<u8,u8>(8), |n:u8| -> (r: Result<String,u8>)
+        ensures r == Err::<String,u8>(n), { Err(n) });
+    assert(failed == Err::<String,u8>(8));
+}
 }
 
 #[test]
