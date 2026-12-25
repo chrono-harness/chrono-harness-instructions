@@ -983,6 +983,26 @@
       ]
     },
     {
+      "id": "candidate.cross-repository",
+      "requires": [],
+      "variants": [
+        {
+          "locale": "zh-CN",
+          "source": {
+            "type": "inline",
+            "text": "跨仓操作前，核实目标仓和实际路径。已有可信目标仓时，从它创建独立工作树。没有时，只能在发起任务的检出根目录同级 clone，保留主检出，再创建工作树。临时产物只放在已登记的任务专属临时目录。严禁在其他位置开展跨仓工作，禁止借链接或临时副本绕过限制。\n\n每个任务独占一棵新工作树，禁止共享。发起仓先记录创建意图，通过目标仓登记的生命周期入口创建，关联发起仓、任务、物理路径和原始创建回执。使用前核实登记、使用保护与自动清理覆盖。发起仓各自追踪、交接并清理自己创建的工作树，不得处置其他任务的树。\n\n需要保存的工作及时提交。即使发起方未收尾，目标仓也可按本仓策略自动回收长期未更新的工作树。提交不保证目录保留。回收前复核身份、占用、保全和期限。目标仓已先回收时，比对原始登记与处置回执，核实目录和 Git 登记均已移除，禁止重复删除或操作替换后的目录。无法核实时保留现场，停止相关操作并说明原因。"
+          }
+        },
+        {
+          "locale": "en",
+          "source": {
+            "type": "inline",
+            "text": "Before working across repositories, verify the target repository and physical paths. Create a separate worktree from an existing trusted target. If none exists, clone only beside the checkout where the task started, keep the primary checkout and create a worktree. Put temporary outputs only in registered task-specific temporary directories. Never work elsewhere or bypass these limits with links or temporary copies.\n\nGive each task a fresh, exclusive worktree. Never share it. Record intent before creation. Use the target’s registered lifecycle entry and link the initiating repository and task to the physical path and original creation receipt. Verify enrollment, active-use protection and automatic cleanup coverage before use. Each initiating repository tracks, hands off and cleans up only the worktrees it created.\n\nPromptly commit any work you need to keep. The target repository may also reclaim its idle worktrees automatically under its own policy, even if the initiator never finishes. Committing does not reserve the directory. Recheck identity, use, preservation and retention before removal. If the target reclaimed it first, match the cleanup receipt to the original worktree and verify its removal from disk and Git. Never repeat removal or act on a replacement. If verification fails, preserve the work, stop the affected operation and explain why."
+          }
+        }
+      ]
+    },
+    {
       "id": "candidate.refresh",
       "requires": [],
       "variants": [
@@ -2971,7 +2991,8 @@
             "goal.deliverable",
             "action.autonomy",
             "communication.plain-language",
-            "candidate.isolation"
+            "candidate.isolation",
+            "candidate.cross-repository"
           ]
         },
         {
