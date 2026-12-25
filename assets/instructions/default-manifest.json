@@ -15,6 +15,7 @@
         "action.autonomy",
         "communication.plain-language",
         "candidate.isolation",
+        "candidate.cross-repository",
         "reuse.search",
         "dependency.upgrade",
         "registry.explicit",
