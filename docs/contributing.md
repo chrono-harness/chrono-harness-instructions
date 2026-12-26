@@ -11,6 +11,8 @@ Describe an issue through the problem or desired result. Explain the effect of a
 
 State one observable outcome, such as “Return immediately when a PR conflicts.” Search open and closed issues in that repository first. Open an issue when the work needs multiple PRs or follow-up. Adopters can track version upgrades in their own repositories. Small changes verifiable in a single PR can go directly to review.
 
+When splitting work, describe what each contributor can verify and ship independently. If two changes must travel together, say which result cannot be verified separately. Leave the [branch choice](#work-branches) to each delivery, even when several PRs address the same issue.
+
 When taking an issue, each agent immediately comments in one or two sentences about its own part. For example, “I’ll verify installation on Linux ARM64 and post the results here.” Hosts using work events append a `task` / `started` event to that comment.
 
 Choose one primary label for an ordinary issue. Use the host's web form, `gh issue create --label <primary-label>` or the API's `labels`. When reclassifying, replace only the primary label and keep other valid labels.
@@ -71,12 +73,12 @@ Follow the old report through the diagram. `cost` produces it. `mixed` obtains t
 <a id="工作分支"></a>
 ## Work branches
 
-Create a short-lived branch from the host's latest registered development branch. Both types require the host's mandatory checks.
+Before creating a worktree, identify the result this PR will deliver. Assess each contribution to a cross-repository roadmap separately. A parent issue's branch does not determine the choice. Start a short-lived branch from the host's latest registered development branch and run all mandatory checks on either branch.
 
-- Use `feature/` by default for an independently verifiable and deliverable feature, fix or documentation change. Assess each part of a multi-repository roadmap separately. A wording fix in a checker qualifies when its decisions stay unchanged.
-- Start on a fresh `integration/` branch for stability, rule or gate changes, or work that requires joint verification. Changing a condition that rejects a candidate is one example.
+- Use a fresh `integration/` branch for changes to stability, rules or gates, or work requiring joint verification. Name the constraint or decision that changes, or explain what would fail if the parts shipped separately.
+- Otherwise, default to `feature/` for an independently verifiable and deliverable feature, fix or documentation change. A checker can fix a message without changing its verdict. Running the usual tests or proofs does not by itself require integration.
 
-Reassess when scope changes. If a message fix grows to include a rejection condition, move that work to a new integration branch from the latest development branch.
+Reassess when the scope changes. If a message fix grows to change a rejection condition, move the affected work to a fresh `integration/` branch. Conversely, if a gate rollout uncovers an independent fix to how a test collects output, keep the original candidate and failure evidence. With the same assertions, checks and verdicts, deliver that fix on its own `feature/` branch. Verify the actual changes against the intended result before opening the PR.
 
 Use lowercase English words separated by single hyphens. Words may contain digits. Prefix the phrase with the positive local issue number when available. Give concurrent branches for one issue distinct deliverables.
 
