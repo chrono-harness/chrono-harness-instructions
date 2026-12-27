@@ -40,6 +40,10 @@
   {"requirement":"instructions/consumer-necessity","criterion":"f39f8bf9067c2264d9af292c384dd6dc3ba22c3e","kind":"source","path":"crates/instructions/src/inherit.rs","owner":"instructions"},
   {"requirement":"instructions/consumer-necessity","criterion":"f39f8bf9067c2264d9af292c384dd6dc3ba22c3e","kind":"host","path":"CLAUDE.md","owner":"host"},
   {"requirement":"instructions/consumer-necessity","criterion":"f39f8bf9067c2264d9af292c384dd6dc3ba22c3e","kind":"rule","rule":"goal.deliverable","repository":"chrono-harness/chrono-harness-instructions","sha256":"c4b31f3753eb242c7bfb331a1e197dddb182d219d23b2a59d059aabb8cbd6e06"},
+  {"requirement":"instructions/consumer-necessity","criterion":"80b7b06e56462d9d63cb6acf3989bbd215f9f0bf","kind":"source","path":"assets/instructions/catalog.json","owner":"host"},
+  {"requirement":"instructions/consumer-necessity","criterion":"80b7b06e56462d9d63cb6acf3989bbd215f9f0bf","kind":"source","path":"crates/instructions/src/inherit.rs","owner":"instructions"},
+  {"requirement":"instructions/consumer-necessity","criterion":"80b7b06e56462d9d63cb6acf3989bbd215f9f0bf","kind":"host","path":"CLAUDE.md","owner":"host"},
+  {"requirement":"instructions/consumer-necessity","criterion":"80b7b06e56462d9d63cb6acf3989bbd215f9f0bf","kind":"rule","rule":"action.autonomy","repository":"chrono-harness/chrono-harness-instructions","sha256":"6a713926b1d046c1b37cb203cd79123b77ab5ce84fa540f43d67ab45b161ac75"},
   {"requirement":"instructions/consumer-necessity","criterion":"0145da2fdebed0c6c44648191b123bdd04cb947b","kind":"source","path":"assets/instructions/catalog.json","owner":"host"},
   {"requirement":"instructions/consumer-necessity","criterion":"0145da2fdebed0c6c44648191b123bdd04cb947b","kind":"source","path":"crates/instructions/src/inherit.rs","owner":"instructions"},
   {"requirement":"instructions/consumer-necessity","criterion":"0145da2fdebed0c6c44648191b123bdd04cb947b","kind":"host","path":"CLAUDE.md","owner":"host"},
@@ -193,6 +197,6 @@
   {"requirement":"instructions/consumer-necessity","criterion":"7c8882015e3bf3e97690706a040502fb9c5fff1b","kind":"source","path":"crates/instructions/src/inherit.rs","owner":"instructions"},
   {"requirement":"instructions/consumer-necessity","criterion":"7c8882015e3bf3e97690706a040502fb9c5fff1b","kind":"host","path":"CLAUDE.md","owner":"host"},
   {"requirement":"instructions/consumer-necessity","criterion":"7c8882015e3bf3e97690706a040502fb9c5fff1b","kind":"rule","rule":"goal.deliverable","repository":"chrono-harness/chrono-harness-instructions","sha256":"c4b31f3753eb242c7bfb331a1e197dddb182d219d23b2a59d059aabb8cbd6e06"},
-  {"requirement":"instructions/consumer-necessity","criterion":"7c8882015e3bf3e97690706a040502fb9c5fff1b","kind":"rule","rule":"action.autonomy","repository":"chrono-harness/chrono-harness-instructions","sha256":"0f2f3d33f95444db3ae1bafcce45a71101f2476dd349f244432fdbc9fe80628f"},
+  {"requirement":"instructions/consumer-necessity","criterion":"7c8882015e3bf3e97690706a040502fb9c5fff1b","kind":"rule","rule":"action.autonomy","repository":"chrono-harness/chrono-harness-instructions","sha256":"6a713926b1d046c1b37cb203cd79123b77ab5ce84fa540f43d67ab45b161ac75"},
   {"requirement":"instructions/engineering-issue-collaboration","criterion":"5cf66d47b3c593158343149fccf86a20c9db2d1e","kind":"rule","rule":"collaboration.github-contribution","repository":"chrono-harness/chrono-harness-instructions","sha256":"246965611c9294ebc7a49fcabce81cbffaa304071a6eae1bcc00bc4ed80ade69"}
 ]

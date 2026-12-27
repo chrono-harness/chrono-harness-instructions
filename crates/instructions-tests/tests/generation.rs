@@ -6,8 +6,8 @@ use vstd::prelude::*;
 
 verus! {
 pub fn release_version_line() -> (value: &'static str)
-    ensures value@ == "chrono-instructions 0.1.28\n"@,
-{ "chrono-instructions 0.1.28\n" }
+    ensures value@ == "chrono-instructions 0.1.29\n"@,
+{ "chrono-instructions 0.1.29\n" }
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -3133,6 +3133,7 @@ fn english_and_chinese_publications_select_the_same_root_rules() {
         for id in [
             "dependency.upgrade",
             "candidate.cross-repository",
+            "action.autonomy",
             "method.development-languages",
             "test.same-language",
             "goal.deliverable",
