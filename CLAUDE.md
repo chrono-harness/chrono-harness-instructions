@@ -23,7 +23,7 @@ Run `mise exec -- ./check.sh` after changes. The [installation answers](.chrono-
 
 The host selects all current and future rules with `{"mode":"all"}` in `.chrono-harness/rules.json`. Use `exclude` in all mode, `include` in only mode or `{"mode":"off"}` to stop inheriting.
 
-`mise run harness-setup` installs tools and refreshes the English block. Failed downloads preserve the current text. Keep host-specific instructions outside the block. The [Chinese companion](CLAUDE.zh-CN.md) follows the same IDs from [the corresponding Chinese publication](https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json). See [attribution](docs/licenses/methodology-attribution.md) and [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt).
+`mise run harness-setup` installs tools and refreshes the English block. Failed downloads preserve the current text. Keep host-specific instructions outside the block. The [Chinese companion](CLAUDE.zh-CN.md) follows the same IDs from [the corresponding Chinese publication](https://raw.githubusercontent.com/chrono-harness/chrono-harness-instructions/10b40e850e5d03cd2de01e202207dc07edcaee6a/rules.json). See [attribution](docs/licenses/methodology-attribution.md) and [Apache-2.0](docs/licenses/trureturing-Apache-2.0.txt).
 
 <!-- chrono-instructions:begin -->
 Generated from registered rules. Edit sources and regenerate, not this file alone. Generation proves neither compliance nor executed checks.
@@ -55,6 +55,8 @@ Separate declaration, observation, verification and adoption. Check the source, 
 ## action.autonomy
 
 Work autonomously. Trust users, collaborators and AI as nonmalicious but fallible. Within authorization, implement, repair, migrate, validate and deliver, including fixes to rules and tools. For downstream tasks, default to minimal fixes for proven upstream bugs. Add an upstream feature only when the user explicitly authorizes that feature and only within that scope. Upstream interfaces, implementations, documentation and tests must rely on the shared contract without identifying a particular consumer or assuming its internal structure. Keep consumer-specific concepts, configuration and adapters downstream. Add no human approval, sign-off or stepwise confirmation gates. Keep independent work moving. Preserve a failed dependency and its resumption conditions; block only its explicit dependency closure and continue unrelated authorized work, without bypassing required acceptance or reporting false success. Use existing permissions only; add or request no extra privileges. Remove special-permission features without a necessary real consumer and introduce no replacement activation layer. Ordinary necessary workflows retain their existing scope.
+
+Assume the host follows its normal process, memory and file semantics. Account for I/O failures, concurrent changes and differences in access. A later tool upgrade leaves recorded output intact but can invalidate a session that requires the same tool. Reuse valid observations and keep mandatory checks. Before adding a defense, identify who can affect which input, the decision at risk and the independent evidence needed. Speculation about a compromised host alone cannot justify repeated checks by that same host.
 
 ## communication.plain-language
 
