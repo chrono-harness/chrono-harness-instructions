@@ -37,7 +37,7 @@ test = false
 [dependencies]
 chrono-instructions = { path = "../instructions", features = ["test-support"] }
 libc = "0.2"
-verus_builtin_macros = "=0.0.0-2026-12-20-0236"
+verus_builtin_macros = "=0.0.0-2026-12-27-0304"
 
 [dev-dependencies]
 ssh-key = { version = "0.7.0", default-features = false, features = ["ed25519", "std"] }
